@@ -22,6 +22,7 @@
   let catalogModels = [];
   let draftCandidates = [];
   const liveProbe = new Map(); // ruleId -> Map(candidateId, 该候选本轮的实时状态)
+  const candidateRows = new Map(); // ruleId -> Map(candidateId, DOM 行)
   let eventSource = null;
   let groupIdDirty = false;
 
@@ -223,19 +224,41 @@
     return map[status] || map.idle;
   }
 
-  function candStatusBadge(st, isProbing, liveText) {
-    if (isProbing) return `<span class="tag tag-info">探测中 ${esc(liveText || "")}</span>`;
-    if (!st) return `<span class="tag tag-muted">未测</span>`;
-    if (st.status === "speed_only") return `<span class="tag tag-muted">已停止验指纹</span>`;
-    if (st.status === "matched") return `<span class="tag tag-ok">命中 ${pct(st.probability)}</span>`;
-    if (st.status === "mismatch") {
-      return st.probability !== null
-        ? `<span class="tag tag-warn">未达标 ${pct(st.probability)}</span>`
-        : `<span class="tag tag-warn">未命中</span>`;
+  function candidateBadge(st) {
+    if (st?.sampleText) return ["info", st.sampleText];
+    if (!st) return ["muted", "未测"];
+    switch (st.status) {
+      case "speed_only": return ["muted", "仅测速"];
+      case "matched": return ["ok", `命中 ${pct(st.probability)}`];
+      case "mismatch": return ["warn", st.probability != null ? `未达标 ${pct(st.probability)}` : "未命中"];
+      case "skipped_cooldown": return ["muted", "冷却跳过"];
+      case "error": return ["bad", "失败"];
+      default: return ["muted", st.status || "未测"];
     }
-    if (st.status === "skipped_cooldown") return `<span class="tag tag-muted">冷却跳过</span>`;
-    if (st.status === "error") return `<span class="tag tag-bad">失败</span>`;
-    return `<span class="tag tag-muted">${esc(st.status)}</span>`;
+  }
+
+  // 每个候选始终使用同一组 DOM 节点，不在采样流中替换列表或按钮。
+  function paintCandidate(row, st, sampleCount) {
+    const [tone, label] = candidateBadge(st);
+    const badge = row.querySelector(".cand-status");
+    const cls = `cand-status tag tag-${tone}`;
+    if (badge.className !== cls) badge.className = cls;
+    const put = (el, value) => {
+      if (el.textContent !== value) el.textContent = value;
+    };
+    put(badge, label);
+    put(row.querySelector(".cand-ttft"), `首字 ${fmtTtft(st?.ttftMs)}`);
+    const latency = st?.latencyMs ? `${(st.latencyMs / 1000).toFixed(1)}s` : "—";
+    const samples = st && !st.sampleText && st.status !== "speed_only"
+      ? `${st.usedOutputs ?? 0}/${st.sampleCount ?? sampleCount}` : "—";
+    put(row.querySelector(".cand-stats"), `${latency} · ${samples}`);
+    const info = row.querySelector(".cand-result");
+    const reason = st?.reason || "";
+    if (info.title !== reason) info.title = reason;
+    if (badge.title !== reason) badge.title = reason;
+    put(info, st?.topModel
+      ? `${st.topModelName || st.topModel}${st.topProbability != null ? ` (${pct(st.topProbability)})` : ""}`
+      : st?.error || "—");
   }
 
   function fallbackLabel(mode) {
@@ -309,6 +332,7 @@
 
   function renderRules() {
     const box = $("#rules-list");
+    candidateRows.clear();
     const rules = appState?.rules || [];
     const runningSet = new Set(appState?.runningRules || []);
 
@@ -337,7 +361,6 @@
           : null;
         const barPct = typeof rule.activeProbability === "number" ? Math.min(100, Math.round(rule.activeProbability * 100)) : 0;
         const barLow = typeof rule.activeProbability === "number" && rule.activeProbability < rule.threshold;
-        const probeInfo = liveProbe.get(rule.id);
         const activeTtft = rule.candidateStates?.[rule.activeCandidateId]?.ttftMs;
 
         const exposedModel = rule.syncGroupId ? `group/${rule.syncGroupId}` : "";
@@ -377,20 +400,12 @@
 
         const candRows = (rule.candidates || [])
           .map((c, idx) => {
-            const st = probeInfo?.get(c.id) || rule.candidateStates?.[c.id];
             const isActive = rule.activeCandidateId === c.id;
-            const isProbing = isRunning && Boolean(st?.sampleText);
             const route = c.providerId ? `${c.providerId}/${c.model}` : c.model;
-            const topInfo = st?.topModel
-              ? `${st.topModelName || st.topModel}${st.topProbability !== null ? ` (${pct(st.topProbability)})` : ""}`
-              : st?.error
-                ? st.error
-                : "—";
-            const latency = st?.latencyMs ? `${(st.latencyMs / 1000).toFixed(1)}s` : "—";
             const numStr = String(idx + 1).padStart(2, "0");
 
             return `
-              <div class="cand-row ${isActive ? "is-active" : ""} ${isProbing ? "is-probing" : ""} ${!c.enabled ? "is-disabled" : ""}">
+              <div data-candidate-id="${esc(c.id)}" class="cand-row ${isActive ? "is-active" : ""} ${!c.enabled ? "is-disabled" : ""}">
                 <div class="cand-num">${numStr}</div>
                 <div>
                   <div class="cand-title">
@@ -399,12 +414,12 @@
                   </div>
                   <div class="cand-sub mono">${esc(route)}${c.keyId ? ` · ${esc(c.keyId)}` : ""}</div>
                 </div>
-                <div>
-                  ${candStatusBadge(st, isProbing, st?.sampleText)}
-                  <div class="cand-sub num" title="并发比速使用「你好」到首段可见正文的耗时；省额度模式显示指纹样本中位数">首字 ${fmtTtft(st?.ttftMs)}</div>
+                <div class="cand-readout">
+                  <span class="cand-status tag"></span>
+                  <div class="cand-ttft cand-sub num" title="并发模式：问候首字；省额度模式：指纹样本首字中位数"></div>
                 </div>
-                <div class="cand-sub num cand-hide-sm" title="探测总耗时 · 有效采样数">${esc(latency)} · ${esc(st ? `${st.usedOutputs ?? 0}/${st.sampleCount ?? rule.sampleCount}` : "—")}</div>
-                <div class="cand-sub cand-hide-sm" title="${esc(st?.reason || "")}">${esc(topInfo)}</div>
+                <div class="cand-stats cand-sub num cand-hide-sm" title="探测总耗时 · 有效采样数"></div>
+                <div class="cand-result cand-sub cand-hide-sm"></div>
                 <div class="cand-actions">
                   <button class="btn btn-ghost btn-xs" type="button" data-act="up" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
                   <button class="btn btn-ghost btn-xs" type="button" data-act="down" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${idx === rule.candidates.length - 1 ? "disabled" : ""} title="下移">↓</button>
@@ -498,6 +513,17 @@
         `;
       })
       .join("");
+    const cards = box.querySelectorAll(".pool-card");
+    rules.forEach((rule, index) => {
+      const rows = new Map();
+      const entries = liveProbe.get(rule.id);
+      for (const row of cards[index].querySelectorAll(".cand-row")) {
+        const id = row.dataset.candidateId;
+        rows.set(id, row);
+        paintCandidate(row, entries?.get(id) || rule.candidateStates?.[id], rule.sampleCount);
+      }
+      candidateRows.set(rule.id, rows);
+    });
   }
 
   function renderHistory(items = []) {
@@ -514,7 +540,7 @@
             (r, i) => `
             <div class="cand-sub">
               #${i + 1} <strong>${esc(r.label)}</strong> (<span class="mono">${esc(r.route)}</span>) ·
-              ${esc(r.status)} · 匹配度 ${pct(r.probability)} · 首字 ${fmtTtft(r.ttftMs)} · ${esc(r.reason || r.error || "")}
+              ${esc(candidateBadge(r)[1])} · 首字 ${fmtTtft(r.ttftMs)} · ${esc(r.reason || r.error || "")}
             </div>`,
           )
           .join("");
@@ -909,27 +935,38 @@
     eventSource = new EventSource(apiUrl("api/events"));
     const refreshSoon = () => refreshAll().catch(() => {});
     eventSource.addEventListener("state:changed", refreshSoon);
-    // 同时几十条采样流，按帧合并渲染，每个候选独立显示两个阶段。
-    let paintPending = false;
+    // 进度按候选合并，最多每 200ms 刷新有变化的状态格。
+    const dirty = new Set();
+    let pending = null;
     function updateProbe(d, patch) {
       let entries = liveProbe.get(d.ruleId);
       if (!entries) liveProbe.set(d.ruleId, entries = new Map());
-      entries.set(d.candidateId, { ...entries.get(d.candidateId), ...patch });
-      if (paintPending) return;
-      paintPending = true;
-      requestAnimationFrame(() => {
-        paintPending = false;
-        renderRules();
-      });
+      const entry = entries.get(d.candidateId) || {};
+      Object.assign(entry, patch);
+      entries.set(d.candidateId, entry);
+      dirty.add(entry);
+      if (pending !== null) return;
+      pending = setTimeout(() => {
+        pending = null;
+        for (const [ruleId, rows] of candidateRows) {
+          const current = liveProbe.get(ruleId);
+          if (!current) continue;
+          for (const [id, row] of rows) {
+            const state = current.get(id);
+            if (dirty.has(state)) paintCandidate(row, state);
+          }
+        }
+        dirty.clear();
+      }, 200);
     }
     eventSource.addEventListener("hunt:start", (ev) => {
       const d = JSON.parse(ev.data);
       liveProbe.set(d.ruleId, new Map());
-      refreshSoon();
+      renderRules();
     });
     eventSource.addEventListener("hunt:probing", (ev) => {
       const d = JSON.parse(ev.data);
-      updateProbe(d, { ttftMs: d.ttftMs, sampleText: d.phase === "greeting" ? "问候测速" : "验指纹" });
+      updateProbe(d, { ttftMs: d.ttftMs, sampleText: d.phase === "greeting" ? "问候测速" : "验指纹", samples: [] });
     });
     eventSource.addEventListener("hunt:speed", (ev) => {
       const d = JSON.parse(ev.data);
@@ -937,7 +974,16 @@
     });
     eventSource.addEventListener("hunt:sample", (ev) => {
       const d = JSON.parse(ev.data);
-      updateProbe(d, { sampleText: `#${d.sampleIndex + 1} ${d.count}/${d.expectedCount}` });
+      // 三份样本同时返回，不再轮流显示 #1、#2、#3。
+      const prev = liveProbe.get(d.ruleId)?.get(d.candidateId);
+      const samples = prev?.samples || [];
+      const expected = Number(d.expectedCount) || 0;
+      if (!expected) return;
+      const fraction = Math.max(0, Math.min(1, (Number(d.count) || 0) / expected));
+      samples[d.sampleIndex] = Math.max(samples[d.sampleIndex] || 0, fraction);
+      const total = d.sampleCount || appState?.rules.find((r) => r.id === d.ruleId)?.sampleCount || 3;
+      const percent = Math.min(100, Math.floor(samples.reduce((a, b) => a + b, 0) * 100 / total));
+      updateProbe(d, { samples, sampleText: percent === 100 ? "比对中" : `指纹 ${percent}%` });
     });
     eventSource.addEventListener("hunt:candidate", (ev) => {
       const d = JSON.parse(ev.data);
@@ -1036,11 +1082,11 @@
       if (act === "hunt") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/hunt`, {});
         toast(`已启动「${rule.name}」${selectionLabel(rule.selectionMode)}`);
-        await refreshAll();
+        if (eventSource?.readyState !== EventSource.OPEN) await refreshAll();
       } else if (act === "hunt-full") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/hunt`, { forceFullScan: true });
         toast(`已启动「${rule.name}」单次并发比速`);
-        await refreshAll();
+        if (eventSource?.readyState !== EventSource.OPEN) await refreshAll();
       } else if (act === "cancel") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/cancel`, {});
         toast("正在停止检测…");

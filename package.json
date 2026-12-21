@@ -1,6 +1,6 @@
 {
   "name": "magpie-fingerprint-guard",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Magpie 模型指纹优选插件：直接从 Magpie 模型列表勾选候选，支持首个达标即停，或全池并发问候测速、并发验指纹后单锁定首字最快的达标模型，自动创建/更新分组，可设置思考强度与质检间隔。",
   "type": "module",
   "main": "./index.mjs",
