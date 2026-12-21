@@ -276,6 +276,25 @@ test("syncGroupCli falls back to atomic providers.json write when magpie CLI is 
     const doc2 = JSON.parse(readFileSync(join(dir, "providers.json"), "utf8"));
     assert.equal(doc2.groups.length, 2);
     assert.deepEqual(doc2.groups[1].members, ["codex/gpt-6.3-astra#next@icloud.com"]);
+
+    // Also verify Bun's exact missing executable message triggers providers.json fallback
+    const syncBun = createSyncService({
+      configDir: dir,
+      execImpl: async () => {
+        throw new Error('Executable not found in $PATH: "magpie"');
+      },
+    });
+    const bunRes = await syncBun.syncGroupCli({
+      name: "Astra 优选",
+      syncGroupId: "fp-bun-group",
+      activeCandidateId: "c1",
+      candidates: [
+        { id: "c1", source: "magpie", providerId: "codex", model: "gpt-6.3-astra", keyId: "acct:scrum@icloud.com", enabled: true },
+      ],
+    });
+    assert.equal(bunRes.ok, true);
+    assert.equal(bunRes.action, "created");
+    assert.equal(bunRes.via, "providers.json");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

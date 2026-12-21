@@ -1,6 +1,6 @@
 {
   "name": "magpie-fingerprint-guard",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Magpie 模型指纹优选插件：直接从 Magpie 模型列表勾选候选，逐个检测指纹，达标单锁定并自动创建/更新分组供客户端直接使用，支持按池设定定时质量检测间隔。",
   "type": "module",
   "main": "./index.mjs",
