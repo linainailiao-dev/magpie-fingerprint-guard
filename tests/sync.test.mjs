@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -186,4 +186,97 @@ test("buildGuardState includes group trigger and optional candidate takeover rou
     },
   ]);
   assert.deepEqual(state.rules[0].triggers.sort(), ["gpt-6.3a", "group/fp-gpt-6-3a", "p1/gpt-6.3a", "p2/gpt-6.3a"]);
+});
+
+test("syncGroupCli retries bare provider/model if CLI rejects #account suffix", async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), "fpguard-grp-bare-"));
+  try {
+    writeFileSync(join(dir, "providers.json"), JSON.stringify({ providers: [], groups: [] }), "utf8");
+    const calls = [];
+    const sync = createSyncService({
+      configDir: dir,
+      execImpl: async (cmd, args) => {
+        calls.push([cmd, args]);
+        if (args.some((a) => a.includes("#"))) {
+          throw new Error("invalid model reference: codex/gpt-6.3-astra#scrum@icloud.com");
+        }
+        return "created";
+      },
+    });
+
+    const res = await sync.syncGroupCli({
+      syncGroupId: "fp-gpt-6-3-astra",
+      activeCandidateId: "c1",
+      candidates: [
+        { id: "c1", source: "magpie", providerId: "codex", model: "gpt-6.3-astra", keyId: "acct:scrum@icloud.com", enabled: true },
+      ],
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.action, "created");
+    assert.deepEqual(res.members, ["codex/gpt-6.3-astra"]);
+    assert.equal(calls.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("syncGroupCli falls back to atomic providers.json write when magpie CLI is ENOENT", async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), "fpguard-grp-file-"));
+  try {
+    writeFileSync(
+      join(dir, "providers.json"),
+      JSON.stringify({
+        providers: [{ id: "codex", name: "Codex" }],
+        groups: [{ id: "existing", name: "Existing", members: ["a/b"] }],
+      }),
+      "utf8",
+    );
+    const sync = createSyncService({
+      configDir: dir,
+      execImpl: async () => {
+        throw new Error("spawn magpie ENOENT");
+      },
+    });
+
+    const created = await sync.syncGroupCli({
+      name: "Astra 优选",
+      syncGroupId: "fp-gpt-6-3-astra",
+      activeCandidateId: "c1",
+      candidates: [
+        { id: "c1", source: "magpie", providerId: "codex", model: "gpt-6.3-astra", keyId: "acct:scrum@icloud.com", enabled: true },
+      ],
+    });
+    assert.equal(created.ok, true);
+    assert.equal(created.action, "created");
+    assert.equal(created.via, "providers.json");
+
+    const doc1 = JSON.parse(readFileSync(join(dir, "providers.json"), "utf8"));
+    assert.equal(doc1.providers.length, 1);
+    assert.equal(doc1.groups.length, 2);
+    assert.deepEqual(doc1.groups[1], {
+      id: "fp-gpt-6-3-astra",
+      name: "Astra 优选",
+      routing: "order",
+      members: ["codex/gpt-6.3-astra#scrum@icloud.com"],
+    });
+
+    const updated = await sync.syncGroupCli({
+      name: "Astra 优选",
+      syncGroupId: "fp-gpt-6-3-astra",
+      activeCandidateId: "c2",
+      candidates: [
+        { id: "c1", source: "magpie", providerId: "codex", model: "gpt-6.3-astra", keyId: "acct:scrum@icloud.com", enabled: true },
+        { id: "c2", source: "magpie", providerId: "codex", model: "gpt-6.3-astra", keyId: "acct:next@icloud.com", enabled: true },
+      ],
+    });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.action, "updated");
+    assert.equal(updated.via, "providers.json");
+
+    const doc2 = JSON.parse(readFileSync(join(dir, "providers.json"), "utf8"));
+    assert.equal(doc2.groups.length, 2);
+    assert.deepEqual(doc2.groups[1].members, ["codex/gpt-6.3-astra#next@icloud.com"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

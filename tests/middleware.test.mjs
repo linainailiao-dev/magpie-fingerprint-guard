@@ -134,3 +134,49 @@ test("onRequest rejects with 503 under strict no_match mode", async () => {
     cleanup();
   }
 });
+
+test("onAccount enforces single-account lock for multi-account subscriptions", async () => {
+  const { mod, cleanup } = await loadPatchedMiddleware({
+    updatedAt: new Date().toISOString(),
+    rules: [
+      {
+        id: "r_acct",
+        name: "Codex 多号优选",
+        enabled: true,
+        expectedModel: "gpt-6.3-astra",
+        threshold: 0.8,
+        triggers: ["group/fp-gpt-6-3-astra"],
+        rewriteEnabled: true,
+        restoreModelName: true,
+        status: "locked",
+        fallbackMode: "keep_original",
+        syncGroupId: "fp-gpt-6-3-astra",
+        targetRoute: "codex/gpt-6.3-astra",
+        targetAccount: "winner@icloud.com",
+        preferredRoutes: ["codex/gpt-6.3-astra"],
+        rejectedRoutes: [],
+        rejectedAccounts: ["bad@icloud.com"],
+      },
+    ],
+    bypasses: [],
+  });
+  try {
+    // Locked account passes
+    assert.equal(
+      mod.onAccount({ provider: "codex", model: "gpt-6.3-astra", name: "winner@icloud.com" }, { model: "group/fp-gpt-6-3-astra" }),
+      undefined,
+    );
+    // Untested other account is skipped to preserve single-account lock
+    assert.deepEqual(
+      mod.onAccount({ provider: "codex", model: "gpt-6.3-astra", name: "other@icloud.com" }, { model: "group/fp-gpt-6-3-astra" }),
+      { skip: true },
+    );
+    // Rejected account is skipped
+    assert.deepEqual(
+      mod.onAccount({ provider: "codex", model: "gpt-6.3-astra", name: "bad@icloud.com" }, { model: "group/fp-gpt-6-3-astra" }),
+      { skip: true },
+    );
+  } finally {
+    cleanup();
+  }
+});

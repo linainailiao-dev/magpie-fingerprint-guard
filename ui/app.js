@@ -431,11 +431,14 @@
               gs && !gs.ok && !gs.skipped
                 ? `<div class="sync-error-bar">
                      <span>分组同步未成功：${esc(gs.error || "未知错误")}</span>
-                     ${
-                       gs.fallbackCommand
-                         ? `<button class="btn btn-secondary btn-xs" type="button" data-copy="${esc(gs.fallbackCommand)}">复制手动命令</button>`
-                         : ""
-                     }
+                     <div class="btn-group">
+                       <button class="btn btn-secondary btn-xs" type="button" data-copy="${esc(gs.error || "")}">复制报错</button>
+                       ${
+                         gs.fallbackCommand
+                           ? `<button class="btn btn-secondary btn-xs" type="button" data-copy="${esc(gs.fallbackCommand)}">复制手动命令</button>`
+                           : ""
+                       }
+                     </div>
                    </div>`
                 : ""
             }

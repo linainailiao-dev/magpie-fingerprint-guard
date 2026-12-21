@@ -119,6 +119,9 @@ export function onAccount(account, ctx) {
       listHas(r.rejectedRoutes, route) ||
       listHas(r.preferredRoutes, route);
     if (!touchesRule) continue;
+    if (r.status === "locked" && r.targetAccount && account.name && norm(account.name) !== norm(r.targetAccount)) {
+      return { skip: true };
+    }
     if (account.name && listHas(r.rejectedAccounts, account.name)) {
       return { skip: true };
     }
