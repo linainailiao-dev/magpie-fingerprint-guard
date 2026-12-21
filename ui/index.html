@@ -78,7 +78,7 @@
         <div class="view-head">
           <div>
             <h2>检测与切换记录</h2>
-            <p class="muted">记录每次顺序探测、达标单锁定及分组更新轨迹</p>
+            <p class="muted">查看每轮指纹匹配度、首字耗时和锁定结果</p>
           </div>
           <button id="btn-refresh-history" class="btn btn-secondary" type="button">刷新记录</button>
         </div>
@@ -178,7 +178,7 @@
 
         <div class="modal-scroll">
           <div id="rf-error" class="modal-err" hidden></div>
-          <!-- 核心 4 项配置 -->
+          <!-- 核心配置 -->
           <div class="grid-4">
             <label class="field">
               <span>对外分组 ID（自动建/更）</span>
@@ -214,6 +214,24 @@
             </label>
           </div>
 
+          <div class="grid-2">
+            <label class="field">
+              <span>检测与路由策略</span>
+              <select id="rf-selection">
+                <option value="first_match">首个达标即停 · 省额度</option>
+                <option value="fastest_ttft">全模型检测 · 首字最快优先</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>检测思考强度</span>
+              <select id="rf-effort"></select>
+            </label>
+          </div>
+          <label class="toggle-item" id="rf-apply-wrap" hidden>
+            <input type="checkbox" id="rf-apply-effort">
+            <span>同时作为路由请求的默认思考强度（不覆盖客户端设置，需启用网关热切）</span>
+          </label>
+
           <!-- 双栏：左选模型，右排检测顺序 -->
           <div class="studio">
             <div class="studio-pane">
@@ -239,7 +257,7 @@
                 <span class="pane-title">检测顺序 <span id="mp-selected-badge" class="count-badge">0</span></span>
                 <button id="btn-clear-cands" class="btn btn-ghost btn-xs" type="button">清空</button>
               </div>
-              <div class="pane-note">按从上到下顺序逐个检测，首个达标即停并单锁定更新分组</div>
+              <div id="rf-scan-note" class="pane-note" aria-live="polite"></div>
               <div id="rf-candidates" class="pane-list"></div>
             </div>
           </div>
@@ -300,7 +318,7 @@
                 <label class="toggle-item"><input id="rf-takeover" type="checkbox"> <span>同时透明接管已选原模型名</span></label>
                 <label class="toggle-item"><input id="rf-rewrite" type="checkbox" checked> <span>启用网关中间件热切</span></label>
                 <label class="toggle-item"><input id="rf-restore" type="checkbox" checked> <span>响应中还原请求模型名</span></label>
-                <label class="toggle-item"><input id="rf-recheck-first" type="checkbox" checked> <span>定时先复检当前锁定模型（省额度）</span></label>
+                <label class="toggle-item"><input id="rf-recheck-first" type="checkbox" checked> <span>定时先复检当前锁定模型（仅首个达标模式）</span></label>
               </div>
 
               <div>
@@ -365,6 +383,24 @@
               </select>
             </label>
           </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>检测与路由策略</span>
+              <select id="imp-selection">
+                <option value="first_match">首个达标即停 · 省额度</option>
+                <option value="fastest_ttft">全模型检测 · 首字最快优先</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>检测思考强度</span>
+              <select id="imp-effort"></select>
+            </label>
+          </div>
+          <label class="toggle-item" id="imp-apply-wrap" hidden>
+            <input type="checkbox" id="imp-apply-effort">
+            <span>同时作为路由请求的默认思考强度（不覆盖客户端设置，需启用网关热切）</span>
+          </label>
+          <p id="imp-scan-note" class="muted" aria-live="polite"></p>
           <label class="toggle-item">
             <input id="imp-hunt-now" type="checkbox" checked>
             <span>导入后立即检测并单锁定</span>

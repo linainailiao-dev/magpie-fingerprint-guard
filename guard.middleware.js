@@ -78,6 +78,35 @@ function listHas(list, value) {
   return false;
 }
 
+// 仅在用户明确启用时为分组请求补默认值；已有的客户端思考配置优先。
+function applyDefaultEffort(body, ctx, effort) {
+  if (!effort || body.reasoning_effort != null || (body.reasoning && body.reasoning.effort != null) ||
+      body.thinking != null || (body.output_config && body.output_config.effort != null)) return false;
+
+  if (Array.isArray(body.contents)) {
+    if (body.generation_config || (body.generationConfig && (body.generationConfig.thinkingConfig || body.generationConfig.thinking_config))) return false;
+    if (!body.generationConfig) body.generationConfig = {};
+    body.generationConfig.thinkingConfig = effort === "none" ? { thinkingBudget: 0 } : { thinkingLevel: effort.toUpperCase() };
+  } else if (body.input !== undefined || body.previous_response_id) {
+    if (!body.reasoning) body.reasoning = {};
+    body.reasoning.effort = effort;
+  } else if (Array.isArray(body.messages)) {
+    const protocol = norm(ctx && [ctx.path, ctx.api, ctx.format, ctx.protocol].join(" "));
+    if (/anthropic|messages/.test(protocol) || body.system !== undefined || body.anthropic_version) {
+      body.thinking = { type: effort === "none" ? "disabled" : "adaptive" };
+      if (effort !== "none") {
+        if (!body.output_config) body.output_config = {};
+        body.output_config.effort = effort;
+      }
+    } else {
+      body.reasoning_effort = effort;
+    }
+  } else {
+    return false;
+  }
+  return true;
+}
+
 export function onRequest(body, ctx) {
   if (!body || typeof body !== "object") return;
   const model = typeof body.model === "string" ? body.model : ctx && typeof ctx.model === "string" ? ctx.model : "";
@@ -87,7 +116,8 @@ export function onRequest(body, ctx) {
   if (!rule || rule.rewriteEnabled === false) return;
 
   if ((rule.status === "locked" || rule.status === "fallback") && rule.targetRoute) {
-    if (norm(model) === norm(rule.targetRoute)) return;
+    const applied = applyDefaultEffort(body, ctx, rule.requestEffort);
+    if (norm(model) === norm(rule.targetRoute)) return applied ? body : undefined;
     ctx.state.asked = model;
     ctx.state.restore = rule.restoreModelName !== false;
     ctx.state.ruleId = rule.id;

@@ -44,6 +44,16 @@
     return `${(val * 100).toFixed(1)}%`;
   }
 
+  const efforts = { "": "跟随模型默认", none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
+
+  function selectionLabel(mode) {
+    return mode === "fastest_ttft" ? "全检 · 首字优先" : "首个达标即停";
+  }
+
+  function fmtTtft(value) {
+    return Number.isFinite(value) ? `${value} ms` : "—";
+  }
+
   function fmtTime(iso) {
     if (!iso) return "—";
     try {
@@ -305,7 +315,7 @@
       box.innerHTML = `
         <div class="empty">
           <h3>还没有创建模型优选池</h3>
-          <p>从 Magpie 现有模型中勾选多个候选（例如 10 个 <code>gpt-6.3a</code>），设定对外分组名与定时质检周期：首个达到 ≥80% 指纹匹配度的模型会自动单锁定并同步到 Magpie 分组。</p>
+          <p>从 Magpie 现有模型中勾选多个候选（例如 10 个 <code>gpt-6.3a</code>），设定对外分组名与定时质检周期：可选首个达标即停，或全检后锁定达标模型中首字最快的一个。</p>
           <div class="btn-group">
             <button id="empty-import" class="btn btn-secondary" type="button">导入已有分组</button>
             <button id="empty-create" class="btn btn-primary" type="button">+ 选择模型新建优选</button>
@@ -327,6 +337,7 @@
         const barPct = typeof rule.activeProbability === "number" ? Math.min(100, Math.round(rule.activeProbability * 100)) : 0;
         const barLow = typeof rule.activeProbability === "number" && rule.activeProbability < rule.threshold;
         const probeInfo = liveProbe.get(rule.id);
+        const activeTtft = rule.candidateStates?.[rule.activeCandidateId]?.ttftMs;
 
         const exposedModel = rule.syncGroupId ? `group/${rule.syncGroupId}` : "";
         const gs = rule.lastGroupSync;
@@ -355,6 +366,7 @@
              <span>当前单锁定</span>
              <strong>${esc(activeCand.label)}</strong>
              <span class="muted mono">${esc(rule.activeRoute)}</span>
+             ${Number.isFinite(activeTtft) ? `<strong class="num">首字 ${fmtTtft(activeTtft)}</strong>` : ""}
              ${
                typeof rule.activeProbability === "number"
                  ? `<strong class="num">${pct(rule.activeProbability)}</strong><span class="meter ${barLow ? "is-low" : ""}"><span style="width:${barPct}%"></span></span>`
@@ -364,7 +376,7 @@
 
         const candRows = (rule.candidates || [])
           .map((c, idx) => {
-            const st = rule.candidateStates?.[c.id];
+            const st = probeInfo?.results?.get(c.id) || rule.candidateStates?.[c.id];
             const isActive = rule.activeCandidateId === c.id;
             const isProbing = isRunning && probeInfo?.candidateId === c.id;
             const route = c.providerId ? `${c.providerId}/${c.model}` : c.model;
@@ -386,8 +398,11 @@
                   </div>
                   <div class="cand-sub mono">${esc(route)}${c.keyId ? ` · ${esc(c.keyId)}` : ""}</div>
                 </div>
-                <div>${candStatusBadge(st, isProbing, probeInfo?.sampleText)}</div>
-                <div class="cand-sub num cand-hide-sm">${esc(latency)} · ${esc(st ? `${st.usedOutputs ?? 0}/${st.sampleCount ?? rule.sampleCount}` : "—")}</div>
+                <div>
+                  ${candStatusBadge(st, isProbing, probeInfo?.sampleText)}
+                  <div class="cand-sub num" title="完整流式样本首段正文耗时的中位数，非流式无数据">首字 ${fmtTtft(st?.ttftMs)}</div>
+                </div>
+                <div class="cand-sub num cand-hide-sm" title="探测总耗时 · 有效采样数">${esc(latency)} · ${esc(st ? `${st.usedOutputs ?? 0}/${st.sampleCount ?? rule.sampleCount}` : "—")}</div>
                 <div class="cand-sub cand-hide-sm" title="${esc(st?.reason || "")}">${esc(topInfo)}</div>
                 <div class="cand-actions">
                   <button class="btn btn-ghost btn-xs" type="button" data-act="up" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
@@ -419,6 +434,10 @@
                 <div class="pool-meta">
                   <span>目标 <strong>${esc(rule.expectedModel || "—")}</strong> ≥ ${pct(rule.threshold)}</span>
                   <span class="sep">·</span>
+                  <span>${selectionLabel(rule.selectionMode)}</span>
+                  <span class="sep">·</span>
+                  <span>思考 ${esc(rule.effort || "默认")}${rule.effort && rule.applyEffortToRequests ? "（含路由）" : ""}</span>
+                  <span class="sep">·</span>
                   <span>${esc(scheduleTextForRule(rule))}</span>
                   <span class="sep">·</span>
                   <span>兜底 ${fallbackLabel(rule.fallbackMode)}</span>
@@ -433,7 +452,7 @@
                   isRunning
                     ? `<button class="btn btn-danger btn-xs" type="button" data-act="cancel" data-rule="${esc(rule.id)}">停止</button>`
                     : `<button class="btn btn-primary btn-xs" type="button" data-act="hunt" data-rule="${esc(rule.id)}">立即检测</button>
-                       <button class="btn btn-secondary btn-xs" type="button" data-act="hunt-full" data-rule="${esc(rule.id)}" title="忽略冷却重扫">重扫</button>`
+                       ${rule.selectionMode === "fastest_ttft" ? "" : `<button class="btn btn-secondary btn-xs" type="button" data-act="hunt-full" data-rule="${esc(rule.id)}" title="仅本轮检测所有启用的候选，锁定达标且首字最快的模型。会增加采样用量。">单次全检比速</button>`}`
                 }
                 ${
                   exposedModel
@@ -494,7 +513,7 @@
             (r, i) => `
             <div class="cand-sub">
               #${i + 1} <strong>${esc(r.label)}</strong> (<span class="mono">${esc(r.route)}</span>) ·
-              ${esc(r.status)} · 匹配度 ${pct(r.probability)} · ${esc(r.reason || r.error || "")}
+              ${esc(r.status)} · 匹配度 ${pct(r.probability)} · 首字 ${fmtTtft(r.ttftMs)} · ${esc(r.reason || r.error || "")}
             </div>`,
           )
           .join("");
@@ -506,6 +525,7 @@
                 <span class="tag ${sm.tag}">${sm.text}</span>
                 <span class="tag tag-muted">探测 ${item.probesUsed}/${item.totalCandidates}</span>
                 <span class="tag tag-muted">${esc(item.reason)}</span>
+                <span class="tag tag-muted">${selectionLabel(item.selectionMode)} · 思考 ${esc(item.effort || "默认")}</span>
               </div>
               <span class="muted num">${fmtTime(item.finishedAt)} · ${((item.durationMs || 0) / 1000).toFixed(1)}s</span>
             </div>
@@ -613,8 +633,6 @@
   function renderModelPicker() {
     const listEl = $("#mp-list");
     const selectedSet = new Set(draftCandidates.filter((c) => c.source !== "manual").map(candUid));
-    $("#mp-selected-badge").textContent = String(draftCandidates.length);
-
     const allModels = magpieInfo.models || [];
     if (allModels.length === 0) {
       listEl.innerHTML = `<div class="pane-empty">未从 Magpie 读取到模型，请确认网关已启动后点「刷新」；或在下方高级选项添加外部端点。</div>`;
@@ -649,6 +667,7 @@
   function renderDraftCandidates() {
     const box = $("#rf-candidates");
     $("#mp-selected-badge").textContent = String(draftCandidates.length);
+    updatePolicyHint("rf");
     if (draftCandidates.length === 0) {
       box.innerHTML = `<div class="pane-empty">请在左侧勾选需要检测的候选模型</div>`;
       return;
@@ -749,6 +768,44 @@
     return { checkIntervalMinutes: Number(val), autoHuntOnScheduled: true };
   }
 
+  function updatePolicyHint(prefix) {
+    const full = $(`#${prefix}-selection`).value === "fastest_ttft";
+    const effort = $(`#${prefix}-effort`).value;
+    const editing = prefix === "rf";
+    const candidates = editing ? draftCandidates : magpieInfo.groups.find((g) => g.id === $("#imp-group").value)?.members || [];
+    const n = candidates.filter((c) => c.enabled !== false && !c.off).length;
+    const samples = editing ? Number($("#rf-samples").value) || 3 : appState?.settings?.sampleCount || 3;
+    $(`#${prefix}-scan-note`).textContent = full
+      ? `每轮检测 ${n} 个候选，约 ${n * samples} 次采样请求。只比较达标项，按首字中位数选最快，同速按列表顺序。`
+      : "按顺序逐个检测，首个达标即停并更新分组。";
+    $(`#${prefix}-apply-wrap`).hidden = !effort || !(effort in efforts) || (editing && !$("#rf-rewrite").checked);
+    if (editing) {
+      $("#rf-recheck-first").disabled = full;
+      $("#rf-cooldown").disabled = full;
+    }
+  }
+
+  function setPolicyFields(prefix, rule) {
+    $(`#${prefix}-selection`).value = rule?.selectionMode || "first_match";
+    const select = $(`#${prefix}-effort`);
+    const value = rule?.effort || "";
+    select.replaceChildren();
+    for (const [id, name] of Object.entries(efforts)) {
+      select.add(new Option(id ? `${name} · ${id}` : name, id));
+    }
+    if (!(value in efforts)) select.add(new Option(`预算 · ${value}`, value));
+    select.value = value;
+    $(`#${prefix}-apply-effort`).checked = Boolean(rule?.applyEffortToRequests);
+  }
+
+  function policyPayload(prefix) {
+    return {
+      selectionMode: $(`#${prefix}-selection`).value,
+      effort: $(`#${prefix}-effort`).value,
+      applyEffortToRequests: !$(`#${prefix}-apply-wrap`).hidden && $(`#${prefix}-apply-effort`).checked,
+    };
+  }
+
   function openRuleModal(rule = null, prefill = null) {
     const isEdit = Boolean(rule);
     groupIdDirty = isEdit;
@@ -774,6 +831,7 @@
     $("#rf-restore").checked = rule ? rule.restoreModelName !== false : true;
     $("#rf-recheck-first").checked = rule ? rule.recheckWinnerFirst !== false : true;
 
+    setPolicyFields("rf", rule);
     applyIntervalToForm(rule);
 
     const huntNowWrap = $("#rf-hunt-now-wrap");
@@ -812,6 +870,8 @@
     $("#imp-expected").value = groups[0].members[0]?.model || "";
     $("#imp-threshold").value = String(Math.round((appState?.settings?.defaultThreshold ?? 0.8) * 100));
     $("#imp-interval").value = "";
+    setPolicyFields("imp", null);
+    updatePolicyHint("imp");
     $("#imp-hunt-now").checked = true;
     $("#imp-error").hidden = true;
     $("#imp-error").textContent = "";
@@ -848,10 +908,15 @@
     eventSource = new EventSource(apiUrl("api/events"));
     const refreshSoon = () => refreshAll().catch(() => {});
     eventSource.addEventListener("state:changed", refreshSoon);
-    eventSource.addEventListener("hunt:start", () => refreshSoon());
+    eventSource.addEventListener("hunt:start", (ev) => {
+      const d = JSON.parse(ev.data);
+      liveProbe.set(d.ruleId, { results: new Map() });
+      refreshSoon();
+    });
     eventSource.addEventListener("hunt:probing", (ev) => {
       const d = JSON.parse(ev.data);
-      liveProbe.set(d.ruleId, { candidateId: d.candidateId, sampleText: `${d.index + 1}/${d.total}` });
+      const results = liveProbe.get(d.ruleId)?.results || new Map();
+      liveProbe.set(d.ruleId, { results, candidateId: d.candidateId, sampleText: `${d.index + 1}/${d.total}` });
       renderRules();
     });
     eventSource.addEventListener("hunt:sample", (ev) => {
@@ -864,13 +929,17 @@
     });
     eventSource.addEventListener("hunt:candidate", (ev) => {
       const d = JSON.parse(ev.data);
-      if (d.status === "matched") toast(`命中 ${d.label} (${pct(d.probability)})，已单锁定并更新分组`, "ok");
-      refreshSoon();
+      const cur = liveProbe.get(d.ruleId);
+      if (cur) {
+        cur.results?.set(d.candidateId, d);
+        cur.candidateId = null;
+        renderRules();
+      }
     });
     eventSource.addEventListener("hunt:complete", (ev) => {
       const d = JSON.parse(ev.data);
       liveProbe.delete(d.ruleId);
-      toast(d.summary || "检测完成", d.status === "locked" ? "ok" : "error");
+      toast(d.summary || "检测完成", d.cancelled || d.stoppedByCap ? "" : d.status === "locked" ? "ok" : "error");
       refreshSoon();
       refreshHistory().catch(() => {});
     });
@@ -959,11 +1028,11 @@
     try {
       if (act === "hunt") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/hunt`, {});
-        toast(`已启动「${rule.name}」顺序检测`);
+        toast(`已启动「${rule.name}」${selectionLabel(rule.selectionMode)}`);
         await refreshAll();
       } else if (act === "hunt-full") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/hunt`, { forceFullScan: true });
-        toast(`已启动「${rule.name}」全量重扫`);
+        toast(`已启动「${rule.name}」单次全检比速`);
         await refreshAll();
       } else if (act === "cancel") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/cancel`, {});
@@ -1023,6 +1092,13 @@
   });
 
   // 弹窗交互
+  for (const prefix of ["rf", "imp"]) {
+    for (const field of ["selection", "effort"]) {
+      $(`#${prefix}-${field}`).addEventListener("change", () => updatePolicyHint(prefix));
+    }
+  }
+  $("#rf-samples").addEventListener("input", () => updatePolicyHint("rf"));
+  $("#rf-rewrite").addEventListener("change", () => updatePolicyHint("rf"));
   $("#rf-threshold").addEventListener("input", (ev) => {
     $("#rf-threshold-label").textContent = `${ev.target.value}%`;
   });
@@ -1215,6 +1291,7 @@
       restoreModelName: $("#rf-restore").checked,
       recheckWinnerFirst: $("#rf-recheck-first").checked,
       ...intervalCfg,
+      ...policyPayload("rf"),
       candidates: draftCandidates,
       huntNow: !id && $("#rf-hunt-now").checked,
     };
@@ -1251,6 +1328,7 @@
   $("#imp-group").addEventListener("change", () => {
     const g = (magpieInfo.groups || []).find((x) => x.id === $("#imp-group").value);
     if (g?.members?.[0]?.model) $("#imp-expected").value = g.members[0].model;
+    updatePolicyHint("imp");
   });
 
   async function saveImport() {
@@ -1275,6 +1353,7 @@
         expectedModel,
         threshold: Number($("#imp-threshold").value) / 100,
         checkIntervalMinutes,
+        ...policyPayload("imp"),
         huntNow: $("#imp-hunt-now").checked,
       });
       $("#import-modal").hidden = true;

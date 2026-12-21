@@ -209,11 +209,12 @@ test("end-to-end: Magpie model selection + auto-create group + single-lock updat
     return "ok";
   };
 
-  // Fake detector: only p3 passes >= 80%
+  // p3 and p4 qualify. p4 has faster TTFT, but is not probed in first-match mode.
   const detector = {
     async probe(target) {
-      const ok = target.route === "p3/gpt-6.3a";
+      const ok = ["p3/gpt-6.3a", "p4/gpt-6.3a"].includes(target.route);
       return {
+        ttftMs: target.route === "p4/gpt-6.3a" ? 60 : 110,
         samples: [],
         latencyMs: 30,
         error: null,
@@ -311,6 +312,29 @@ test("end-to-end: Magpie model selection + auto-create group + single-lock updat
     assert.equal(state.rules[0].lastGroupSync.singleLocked, true);
     assert.deepEqual(state.rules[0].lastGroupSync.members, ["p3/gpt-6.3a"]);
     assert.ok(state.scheduler.nextByRule[created.rule.id]);
+
+    const post = async (action, body) => {
+      const res = await fetch(`${svc.url}/api/rules/${created.rule.id}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-fpguard-key": svc.token },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const update = await post("update", { selectionMode: "fastest_ttft", effort: "medium", applyEffortToRequests: true });
+    assert.equal(update.rule.selectionMode, "fastest_ttft");
+    const before = cliCalls.length;
+    const race = await post("hunt", { wait: true });
+    assert.equal(race.effort, "medium");
+    assert.equal(race.probesUsed, 4);
+    assert.equal(race.switchedTo, "p4/gpt-6.3a");
+    assert.equal(cliCalls.length, before + 1);
+    assert.deepEqual(cliCalls.at(-1)[1], ["group", "set", "fp-gpt-6-3a", "models=p4/gpt-6.3a"]);
+    const after = await (await fetch(`${svc.url}/api/state`, { headers: { "x-fpguard-key": svc.token } })).json();
+    assert.equal(after.middlewareState.rules[0].requestEffort, "medium");
+    assert.equal(after.middlewareState.rules[0].targetRoute, race.switchedTo);
+    assert.equal(after.rules[0].candidateStates.c4.ttftMs, 60);
   } finally {
     await svc.close();
     rmSync(dir, { recursive: true, force: true });

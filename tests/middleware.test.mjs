@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { patchMiddlewareSource } from "../lib/sync.mjs";
+import { buildGuardState, patchMiddlewareSource } from "../lib/sync.mjs";
 
 const SRC_MW = fileURLToPath(new URL("../guard.middleware.js", import.meta.url));
 
@@ -179,4 +179,30 @@ test("onAccount enforces single-account lock for multi-account subscriptions", a
   } finally {
     cleanup();
   }
+});
+
+test("routed defaults are opt-in and do not override explicit client effort", async (t) => {
+  const model = "group/speed";
+  const rule = {
+    enabled: true, syncGroupId: "speed", status: "locked", effort: "high",
+    activeCandidateId: "fast", candidates: [{ id: "fast", enabled: true, providerId: "p", model: "m" }],
+  };
+  assert.equal(buildGuardState([rule]).rules[0].requestEffort, "");
+  rule.applyEffortToRequests = true;
+  const { mod, cleanup } = await loadPatchedMiddleware(buildGuardState([rule]));
+  t.after(cleanup);
+  const route = (body, path) => mod.onRequest({ model, ...body }, { state: {}, path });
+  assert.equal(route({ messages: [] }).reasoning_effort, "high");
+  assert.equal(route({ messages: [], reasoning_effort: "none" }).reasoning_effort, "none");
+  const response = route({ input: "test", reasoning: { summary: "auto" } });
+  assert.equal(response.model, "p/m");
+  assert.deepEqual(response.reasoning, { summary: "auto", effort: "high" });
+  assert.equal(route({ input: [], reasoning: { effort: "low" } }).reasoning.effort, "low");
+  const message = route({ messages: [] }, "/v1/messages");
+  assert.equal(message.output_config.effort, "high");
+  assert.equal(message.thinking.type, "adaptive");
+  assert.equal(route({ messages: [], thinking: { type: "disabled" } }, "/v1/messages").output_config, undefined);
+  assert.equal(route({ contents: [] }).generationConfig.thinkingConfig.thinkingLevel, "HIGH");
+  const userConfig = { thinkingConfig: { thinkingBudget: 0 } };
+  assert.deepEqual(route({ contents: [], generationConfig: userConfig }).generationConfig, { thinkingConfig: { thinkingBudget: 0 } });
 });

@@ -667,6 +667,7 @@ code, pre, .mono {
   color: var(--fg-soft);
   cursor: pointer;
 }
+.toggle-item[hidden] { display: none; }
 .toggle-item input[type="checkbox"] { accent-color: var(--primary); }
 
 /* Modal */
@@ -908,6 +909,8 @@ code, pre, .mono {
   .studio { grid-template-columns: 1fr; }
   .cand-row { grid-template-columns: 24px 1fr auto; }
   .cand-hide-sm { display: none; }
+  .cand-actions { grid-column: 2 / -1; }
+  .cand-title { overflow-wrap: anywhere; }
 }
 @media (max-width: 560px) {
   .grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; }

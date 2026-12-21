@@ -277,3 +277,87 @@ test("daily cap stops scheduled hunt cleanly without overwriting prior lock", as
     env.cleanup();
   }
 });
+
+function scanFixture(t, probe, count = 4) {
+  const env = makeTempEnv();
+  t.after(env.cleanup);
+  const synced = [];
+  const hunter = createHunter({
+    store: env.store, configDir: env.dir, bypassWaitMs: 0, detector: { probe },
+    sync: { async syncAll(store, { changedRule }) { synced.push(changedRule.activeCandidateId); } },
+  });
+  const config = {
+    id: "pool", expectedModel: "gpt-6.3a", threshold: 0.8, selectionMode: "fastest_ttft",
+    effort: "high", candidates: makeTenCandidates().slice(0, count),
+  };
+  return { ...env, hunter, synced, config };
+}
+
+test("full scan: only qualified TTFT competes; one commit, no early exit, stable ties and scheduled re-ranking", async (t) => {
+  let times = [2, null, 350, 60, 60, 1, 0];
+  const calls = [];
+  const { hunter, store, synced, config } = scanFixture(t, async (target, opts) => {
+    const i = Number(target.route.match(/relay-(\d+)/)[1]) - 1;
+    calls.push([i, opts.effort, store.getRule("pool").activeCandidateId]);
+    if (i === 5) throw new Error("upstream unavailable");
+    return { analysis: makeAnalysis([0.79, 0.99, 0.97, 0.80, 0.95][i]), latencyMs: i * 1000, ttftMs: times[i] };
+  }, 7);
+  config.candidates[6].enabled = false;
+  await store.upsertRule(config);
+  const run = await hunter.huntRule("pool");
+  assert.deepEqual(calls, Array.from({ length: 6 }, (_, i) => [i, "high", null]));
+  assert.equal(run.switchedTo, "relay-4/gpt-6.3a");
+  assert.equal(run.results[5].status, "error");
+  assert.equal(run.results[3].ttftMs, 60);
+  assert.equal(run.effort, "high");
+  assert.equal(run.selectionMode, "fastest_ttft");
+  assert.deepEqual(synced, ["cand_4"]);
+  assert.match(run.summary, /首字 60 ms/);
+  const saved = openStore(store.dataDir).getRule("pool");
+  assert.equal(saved.candidateStates.cand_4.ttftMs, 60);
+  assert.equal(saved.selectionMode, "fastest_ttft");
+  assert.equal(saved.effort, "high");
+  calls.length = 0;
+  times = [1, 0, 10, 42, 50];
+  await hunter.huntRule("pool", { reason: "scheduled", ignoreCooldown: false });
+  assert.deepEqual(calls, Array.from({ length: 6 }, (_, i) => [i, "high", "cand_4"]));
+  assert.deepEqual(synced, ["cand_4", "cand_2"]);
+});
+
+test("one-off full scan: missing timings use list order, subsequent runs still stop on first match", async (t) => {
+  const { hunter, store, config } = scanFixture(t, async () => ({ analysis: makeAnalysis(0.9), latencyMs: 15 }));
+  delete config.selectionMode;
+  const rule = await store.upsertRule(config);
+  assert.equal(rule.selectionMode, "first_match");
+  const full = await hunter.huntRule(rule.id, { forceFullScan: true });
+  assert.equal(full.probesUsed, 4);
+  assert.equal(full.switchedTo, "relay-1/gpt-6.3a");
+  assert.match(full.summary, /无可用首字数据/);
+  assert.equal((await hunter.huntRule(rule.id)).probesUsed, 1);
+});
+
+for (const stop of ["cap", "cancel", "edit"]) {
+  test(`partial full scan (${stop}) never publishes its provisional winner or overwrites the last valid lock`, async (t) => {
+    let phase = 1;
+    const { hunter, store, synced, config } = scanFixture(t, async (target) => {
+      const first = target.route.startsWith("relay-1/");
+      if (phase === 2 && !first) {
+        if (stop === "cancel") hunter.cancel("pool");
+        if (stop === "edit") await store.upsertRule({ id: "pool", effort: "low" });
+      }
+      return { analysis: makeAnalysis(0.95), ttftMs: first ? (phase === 1 ? 100 : 1) : 80 };
+    }, 2);
+    await store.upsertRule(config);
+    await hunter.huntRule("pool");
+    phase = 2;
+    if (stop === "cap") await store.updateSettings({ dailyCap: 3 });
+    const run = await hunter.huntRule("pool", { reason: "scheduled" });
+    assert.equal(run.stoppedByCap, stop === "cap");
+    assert.equal(run.cancelled, stop !== "cap");
+    assert.equal(run.switched, false);
+    assert.equal(run.switchedTo, "relay-2/gpt-6.3a");
+    assert.deepEqual(synced, ["cand_2"]);
+    assert.equal(store.getRule("pool").candidateStates.cand_1.ttftMs, 100);
+    assert.equal(store.getRule("pool").status, "locked");
+  });
+}
