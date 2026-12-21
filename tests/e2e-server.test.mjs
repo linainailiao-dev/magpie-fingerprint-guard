@@ -316,3 +316,89 @@ test("end-to-end: Magpie model selection + auto-create group + single-lock updat
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("sandboxed opaque-origin (Origin: null) CORS, OPTIONS preflight, query ?key= auth, and relative UI assets", async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), "fpguard-cors-"));
+  const configDir = join(dir, "magpie");
+  mkdirSync(configDir, { recursive: true });
+  const dataDir = join(dir, "data");
+  const mwPath = join(dir, "guard.middleware.js");
+  copyFileSync(SRC_MW, mwPath);
+
+  const svc = await startService({
+    port: 0,
+    configDir,
+    dataDir,
+    middlewarePath: mwPath,
+    bypassWaitMs: 0,
+    startScheduler: false,
+  });
+
+  try {
+    // 1. OPTIONS preflight from opaque sandbox origin succeeds with CORS headers
+    const optRes = await fetch(`${svc.url}/api/providers`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "null",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "x-fpguard-key",
+      },
+    });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get("access-control-allow-origin"), "*");
+    assert.match(optRes.headers.get("access-control-allow-headers") || "", /x-fpguard-key/i);
+
+    // 2. CORS-simple GET with ?key= and Origin: null (no custom headers!) succeeds
+    const getRes = await fetch(`${svc.url}/api/providers?key=${encodeURIComponent(svc.token)}`, {
+      method: "GET",
+      headers: { Origin: "null" },
+    });
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get("access-control-allow-origin"), "*");
+    const provData = await getRes.json();
+    assert.ok(Array.isArray(provData.models));
+
+    // 3. CORS-simple POST create / update / delete using text/plain + ?key= works with Origin: null
+    const cRes = await fetch(`${svc.url}/api/rules?key=${encodeURIComponent(svc.token)}`, {
+      method: "POST",
+      headers: { Origin: "null", "Content-Type": "text/plain;charset=UTF-8" },
+      body: JSON.stringify({
+        name: "沙盒测试",
+        expectedModel: "gpt-6.3a",
+        candidates: [{ source: "magpie", providerId: "p1", model: "gpt-6.3a" }],
+      }),
+    });
+    assert.equal(cRes.status, 201);
+    const { rule } = await cRes.json();
+
+    const uRes = await fetch(`${svc.url}/api/rules/${rule.id}/update?key=${encodeURIComponent(svc.token)}`, {
+      method: "POST",
+      headers: { Origin: "null", "Content-Type": "text/plain;charset=UTF-8" },
+      body: JSON.stringify({
+        name: "沙盒测试已改",
+        expectedModel: "gpt-6.3a",
+        checkIntervalMinutes: 60,
+        candidates: [{ source: "magpie", providerId: "p1", model: "gpt-6.3a" }],
+      }),
+    });
+    assert.equal(uRes.status, 200);
+    const updated = await uRes.json();
+    assert.equal(updated.rule.name, "沙盒测试已改");
+    assert.equal(updated.rule.checkIntervalMinutes, 60);
+
+    const dRes = await fetch(`${svc.url}/api/rules/${rule.id}/delete?key=${encodeURIComponent(svc.token)}`, {
+      method: "POST",
+      headers: { Origin: "null", "Content-Type": "text/plain;charset=UTF-8" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(dRes.status, 200);
+
+    // 4. UI app.js never hardcodes root-absolute /api/ paths or blocked window.confirm()
+    const appJs = readFileSync(fileURLToPath(new URL("../ui/app.js", import.meta.url)), "utf8");
+    assert.doesNotMatch(appJs, /["'`]\/api\//);
+    assert.doesNotMatch(appJs, /\bconfirm\s*\(/);
+  } finally {
+    await svc.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

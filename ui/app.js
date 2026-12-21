@@ -47,8 +47,7 @@
   function fmtTime(iso) {
     if (!iso) return "—";
     try {
-      const d = new Date(iso);
-      return d.toLocaleString("zh-CN", { hour12: false });
+      return new Date(iso).toLocaleString("zh-CN", { hour12: false });
     } catch {
       return iso;
     }
@@ -57,8 +56,7 @@
   function fmtShortTime(iso) {
     if (!iso) return "";
     try {
-      const d = new Date(iso);
-      return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+      return new Date(iso).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
     } catch {
       return "";
     }
@@ -88,6 +86,19 @@
     return `${c.providerId || ""}/${c.model || ""}#${c.keyId || "default"}`;
   }
 
+  // 相对路径解析：同时兼容直连 127.0.0.1:3498 与 Magpie _magpie/service/<token>/ 反向代理，
+  // 且所有浏览器请求均为 CORS-simple（GET 无自定义头 / POST text/plain + ?key=），避免 opaque-origin 预检失败。
+  function apiUrl(path) {
+    const clean = String(path || "").replace(/^\/+/, "");
+    const base = new URL(window.location.href);
+    if (!base.pathname.endsWith("/") && !/\.[^/]+$/.test(base.pathname)) {
+      base.pathname += "/";
+    }
+    const u = new URL(clean, base);
+    if (token) u.searchParams.set("key", token);
+    return u.href;
+  }
+
   let toastTimer = null;
   function toast(msg, kind = "info") {
     const el = $("#toast-bar");
@@ -115,15 +126,14 @@
     }
   }
 
-  async function api(path, options = {}) {
-    const res = await fetch(path, {
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        "x-fpguard-key": token,
-        ...(options.headers || {}),
-      },
-    });
+  async function apiGet(path) {
+    const url = apiUrl(path);
+    let res;
+    try {
+      res = await fetch(url, { method: "GET", cache: "no-store" });
+    } catch (err) {
+      throw new Error(`无法连接本地服务（${err?.message || "网络异常"}），请确认插件后台服务正在运行`);
+    }
     let data = {};
     try {
       data = await res.json();
@@ -131,40 +141,65 @@
       // ignore empty body
     }
     if (!res.ok) {
-      throw new Error(data.error || `请求失败 (${res.status})`);
+      throw new Error(data.error || `请求失败 (HTTP ${res.status})`);
+    }
+    return data;
+  }
+
+  async function apiPost(path, payload = {}) {
+    const url = apiUrl(path);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=UTF-8" },
+        body: JSON.stringify(payload),
+        cache: "no-store",
+      });
+    } catch (err) {
+      throw new Error(`无法连接本地服务（${err?.message || "网络异常"}），请确认插件后台服务正在运行`);
+    }
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      // ignore empty body
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `请求失败 (HTTP ${res.status})`);
     }
     return data;
   }
 
   function statusMeta(status) {
     const map = {
-      locked: { text: "已单锁定达标", cls: "pill-ok" },
-      hunting: { text: "逐个检测中…", cls: "pill-accent" },
-      fallback: { text: "降级单锁", cls: "pill-warn" },
-      no_match: { text: "全部未达标", cls: "pill-bad" },
-      error: { text: "异常", cls: "pill-bad" },
-      idle: { text: "待检测", cls: "pill-muted" },
+      locked: { text: "已单锁定", dot: "dot-ok", tag: "tag-ok" },
+      hunting: { text: "检测中", dot: "dot-info", tag: "tag-info" },
+      fallback: { text: "降级单锁", dot: "dot-warn", tag: "tag-warn" },
+      no_match: { text: "未达标", dot: "dot-bad", tag: "tag-bad" },
+      error: { text: "异常", dot: "dot-bad", tag: "tag-bad" },
+      idle: { text: "待检测", dot: "dot-muted", tag: "tag-muted" },
     };
     return map[status] || map.idle;
   }
 
   function candStatusBadge(st, isProbing, liveText) {
-    if (isProbing) return `<span class="pill pill-accent">探测中 ${esc(liveText || "")}</span>`;
-    if (!st) return `<span class="pill pill-muted">未检测</span>`;
-    if (st.status === "matched") return `<span class="pill pill-ok">命中 ${pct(st.probability)}</span>`;
+    if (isProbing) return `<span class="tag tag-info">探测中 ${esc(liveText || "")}</span>`;
+    if (!st) return `<span class="tag tag-muted">未测</span>`;
+    if (st.status === "matched") return `<span class="tag tag-ok">命中 ${pct(st.probability)}</span>`;
     if (st.status === "mismatch") {
       return st.probability !== null
-        ? `<span class="pill pill-warn">未达标 ${pct(st.probability)}</span>`
-        : `<span class="pill pill-warn">未命中</span>`;
+        ? `<span class="tag tag-warn">未达标 ${pct(st.probability)}</span>`
+        : `<span class="tag tag-warn">未命中</span>`;
     }
-    if (st.status === "skipped_cooldown") return `<span class="pill pill-muted">冷却跳过</span>`;
-    if (st.status === "error") return `<span class="pill pill-bad">请求失败</span>`;
-    return `<span class="pill pill-muted">${esc(st.status)}</span>`;
+    if (st.status === "skipped_cooldown") return `<span class="tag tag-muted">冷却跳过</span>`;
+    if (st.status === "error") return `<span class="tag tag-bad">失败</span>`;
+    return `<span class="tag tag-muted">${esc(st.status)}</span>`;
   }
 
   function fallbackLabel(mode) {
     if (mode === "best_candidate") return "降级最高分";
-    if (mode === "reject") return "严格拒绝 503";
+    if (mode === "reject") return "严格 503";
     return "保留原分组";
   }
 
@@ -172,40 +207,33 @@
     const sched = appState?.scheduler;
     const settings = appState?.settings;
     if (!rule.autoHuntOnScheduled || rule.checkIntervalMinutes === 0) {
-      return "质检：仅手动";
+      return "仅手动检测";
     }
     const mins =
       typeof rule.checkIntervalMinutes === "number" && rule.checkIntervalMinutes > 0
         ? rule.checkIntervalMinutes
         : settings?.intervalMinutes || 30;
-    const base = `质检：${fmtInterval(mins)}`;
-    if (!settings?.schedulerEnabled) return `${base}（全局已暂停）`;
+    const base = `${fmtInterval(mins)}质检`;
+    if (!settings?.schedulerEnabled) return `${base}（已暂停）`;
     const nextIso = sched?.nextByRule?.[rule.id];
     const nextStr = nextIso ? fmtShortTime(nextIso) : "";
     return nextStr ? `${base} · 下次 ${nextStr}` : base;
   }
 
   function renderHeader() {
-    const gw = $("#gw-pill");
+    const gw = $("#gw-status");
     if (magpieInfo.gatewayOnline) {
-      gw.className = "pill pill-ok";
-      gw.textContent = `网关在线 · ${magpieInfo.gatewayAddr}`;
+      gw.innerHTML = `<i class="dot dot-ok"></i><span>网关在线 · ${esc(magpieInfo.gatewayAddr)}</span>`;
     } else {
-      gw.className = "pill pill-warn";
-      gw.textContent = `未连上网关 · ${magpieInfo.gatewayAddr}`;
+      gw.innerHTML = `<i class="dot dot-warn"></i><span>网关未连接 · ${esc(magpieInfo.gatewayAddr)}</span>`;
     }
-    const usage = appState?.usage || { probes: 0, dailyCap: 60 };
-    $("#quota-pill").textContent = `今日 ${usage.probes}/${usage.dailyCap}`;
-  }
 
-  function renderKpis() {
     const rules = appState?.rules || [];
-    const enabledCount = rules.filter((r) => r.enabled).length;
     const lockedCount = rules.filter((r) => r.status === "locked").length;
-    $("#kpi-rules").textContent = `${enabledCount}/${rules.length}`;
-    $("#kpi-locked").textContent = String(lockedCount);
-    $("#kpi-models").textContent = String((magpieInfo.models || []).length);
-    $("#kpi-probes").textContent = `${appState?.usage?.probes || 0}/${appState?.usage?.dailyCap || 60}`;
+    const usage = appState?.usage || { probes: 0, dailyCap: 60 };
+    $("#stat-pools").textContent = `${rules.length} 个优选池（${lockedCount} 已锁定）`;
+    $("#stat-models").textContent = `${(magpieInfo.models || []).length} 个 Magpie 模型`;
+    $("#stat-quota").textContent = `今日探测 ${usage.probes}/${usage.dailyCap}`;
   }
 
   function renderSuggestedPools() {
@@ -221,16 +249,16 @@
     }
     box.hidden = false;
     box.innerHTML = `
-      <div class="suggested-head">发现 Magpie 中存在同名多渠道模型，可直接勾选创建优选分组：</div>
-      <div class="suggested-items">
+      <span class="suggest-label">检测到同类多渠道模型，一键创建优选分组：</span>
+      <div class="suggest-chips">
         ${list
-          .slice(0, 8)
+          .slice(0, 6)
           .map(
             (sp) => `
-            <div class="suggested-chip">
+            <div class="suggest-chip">
               <strong>${esc(sp.expectedModel)}</strong>
-              <span class="pill pill-muted">${sp.count} 个候选</span>
-              <button class="btn btn-primary btn-xs" type="button" data-suggest="${esc(sp.key)}">一键建池</button>
+              <span class="muted num">${sp.count} 个</span>
+              <button class="btn btn-primary btn-xs" type="button" data-suggest="${esc(sp.key)}">建池</button>
             </div>`,
           )
           .join("")}
@@ -247,10 +275,10 @@
       box.innerHTML = `
         <div class="empty">
           <h3>还没有创建模型优选池</h3>
-          <p>直接从 Magpie 现有模型中勾选多个候选（例如 10 个 <code>gpt-6.3a</code>），设定对外分组名与定时质检间隔：命中 ≥80% 自动单锁定并更新分组，客户端只需固定选 <code>group/&lt;分组名&gt;</code> 即可持续使用。</p>
+          <p>从 Magpie 现有模型中勾选多个候选（例如 10 个 <code>gpt-6.3a</code>），设定对外分组名与定时质检周期：首个达到 ≥80% 指纹匹配度的模型会自动单锁定并同步到 Magpie 分组。</p>
           <div class="btn-group">
             <button id="empty-import" class="btn btn-secondary" type="button">导入已有分组</button>
-            <button id="empty-create" class="btn btn-primary" type="button">选择模型创建优选池</button>
+            <button id="empty-create" class="btn btn-primary" type="button">+ 选择模型新建优选</button>
           </div>
         </div>
       `;
@@ -272,27 +300,37 @@
 
         const exposedModel = rule.syncGroupId ? `group/${rule.syncGroupId}` : "";
         const gs = rule.lastGroupSync;
-        let gsBadge = "";
-        if (!exposedModel) {
-          gsBadge = `<span class="pill pill-muted">未绑定分组</span>`;
-        } else if (gs?.ok) {
-          const actionText = gs.action === "created" ? "已自动创建分组" : "已同步分组";
-          const lockText = gs.singleLocked ? " · 单锁定" : "";
-          gsBadge = `<span class="pill pill-ok">${actionText}${lockText}</span>`;
-        } else if (gs && !gs.ok && !gs.skipped) {
-          gsBadge = `<span class="pill pill-bad">分组同步失败</span>`;
-        } else {
-          gsBadge = `<span class="pill pill-muted">待同步分组</span>`;
+        let syncHint = "";
+        if (exposedModel) {
+          if (gs?.ok) {
+            syncHint = gs.action === "created" ? "✓ 已自动创建分组" : "✓ 分组已同步";
+          } else if (gs && !gs.ok && !gs.skipped) {
+            syncHint = "✕ 分组同步失败";
+          } else {
+            syncHint = "待同步分组";
+          }
         }
 
-        const bannerCls = rule.status === "locked" ? "is-locked" : rule.status === "fallback" ? "is-fallback" : rule.status === "no_match" ? "is-no_match" : "";
-        const bannerText = activeCand
-          ? `当前单锁定：<strong>${esc(activeCand.label)}</strong> (<code>${esc(rule.activeRoute)}</code>)${
-              typeof rule.activeProbability === "number"
-                ? ` · 匹配度 <strong>${pct(rule.activeProbability)}</strong><span class="meter ${barLow ? "is-low" : ""}"><span style="width:${barPct}%"></span></span>`
-                : ""
-            }`
-          : esc(rule.lastSummary || "尚未锁定达标模型，点击「立即检测」开始顺序探测。");
+        const lockCls =
+          rule.status === "locked"
+            ? "is-locked"
+            : rule.status === "fallback"
+              ? "is-fallback"
+              : rule.status === "no_match"
+                ? "is-no_match"
+                : "";
+
+        const lockLeft = activeCand
+          ? `<i class="dot dot-ok"></i>
+             <span>当前单锁定</span>
+             <strong>${esc(activeCand.label)}</strong>
+             <span class="muted mono">${esc(rule.activeRoute)}</span>
+             ${
+               typeof rule.activeProbability === "number"
+                 ? `<strong class="num">${pct(rule.activeProbability)}</strong><span class="meter ${barLow ? "is-low" : ""}"><span style="width:${barPct}%"></span></span>`
+                 : ""
+             }`
+          : `<i class="dot ${sm.dot}"></i><span>${esc(rule.lastSummary || "尚未锁定模型，点击「立即检测」开始逐个验证")}</span>`;
 
         const candRows = (rule.candidates || [])
           .map((c, idx) => {
@@ -301,25 +339,30 @@
             const isProbing = isRunning && probeInfo?.candidateId === c.id;
             const route = c.providerId ? `${c.providerId}/${c.model}` : c.model;
             const topInfo = st?.topModel
-              ? `最高：${st.topModelName || st.topModel}${st.topProbability !== null ? ` (${pct(st.topProbability)})` : ""}`
+              ? `${st.topModelName || st.topModel}${st.topProbability !== null ? ` (${pct(st.topProbability)})` : ""}`
               : st?.error
                 ? st.error
-                : "等待探测";
+                : "—";
             const latency = st?.latencyMs ? `${(st.latencyMs / 1000).toFixed(1)}s` : "—";
+            const numStr = String(idx + 1).padStart(2, "0");
+
             return `
               <div class="cand-row ${isActive ? "is-active" : ""} ${isProbing ? "is-probing" : ""} ${!c.enabled ? "is-disabled" : ""}">
-                <div class="cand-idx">${idx + 1}</div>
+                <div class="cand-num">${numStr}</div>
                 <div>
-                  <div class="cand-name">${esc(c.label)} ${isActive ? "🔒" : ""}</div>
-                  <div class="cand-sub"><code>${esc(route)}</code>${c.keyId ? ` · ${esc(c.keyId)}` : ""} · ${esc(c.api)}</div>
+                  <div class="cand-title">
+                    <span>${esc(c.label)}</span>
+                    ${isActive ? `<span class="tag tag-ok">使用中</span>` : ""}
+                  </div>
+                  <div class="cand-sub mono">${esc(route)}${c.keyId ? ` · ${esc(c.keyId)}` : ""}</div>
                 </div>
                 <div>${candStatusBadge(st, isProbing, probeInfo?.sampleText)}</div>
-                <div class="cand-sub">耗时 ${esc(latency)}<br>样本 ${esc(st ? `${st.usedOutputs ?? 0}/${st.sampleCount ?? rule.sampleCount}` : "—")}</div>
-                <div class="cand-sub" title="${esc(st?.reason || "")}">${esc(topInfo)}</div>
+                <div class="cand-sub num cand-hide-sm">${esc(latency)} · ${esc(st ? `${st.usedOutputs ?? 0}/${st.sampleCount ?? rule.sampleCount}` : "—")}</div>
+                <div class="cand-sub cand-hide-sm" title="${esc(st?.reason || "")}">${esc(topInfo)}</div>
                 <div class="cand-actions">
-                  <button class="btn btn-ghost btn-xs" type="button" data-act="up" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${idx === 0 ? "disabled" : ""} title="上移优先级">↑</button>
-                  <button class="btn btn-ghost btn-xs" type="button" data-act="down" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${idx === rule.candidates.length - 1 ? "disabled" : ""} title="下移优先级">↓</button>
-                  <button class="btn btn-secondary btn-xs" type="button" data-act="lock" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${isActive ? "disabled" : ""}>单锁定</button>
+                  <button class="btn btn-ghost btn-xs" type="button" data-act="up" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
+                  <button class="btn btn-ghost btn-xs" type="button" data-act="down" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${idx === rule.candidates.length - 1 ? "disabled" : ""} title="下移">↓</button>
+                  <button class="btn btn-secondary btn-xs" type="button" data-act="lock" data-rule="${esc(rule.id)}" data-cand="${esc(c.id)}" ${isActive ? "disabled" : ""}>锁定</button>
                 </div>
               </div>
             `;
@@ -327,73 +370,77 @@
           .join("");
 
         return `
-          <article class="card rule-card" data-rule-id="${esc(rule.id)}">
-            <div class="rule-head">
+          <article class="pool-card" data-rule-id="${esc(rule.id)}">
+            <div class="pool-head">
               <div>
-                <div class="rule-title-line">
+                <div class="pool-title-row">
                   <h2>${esc(rule.name)}</h2>
-                  <span class="pill ${sm.cls}">${sm.text}</span>
-                  ${!rule.enabled ? '<span class="pill pill-muted">已停用</span>' : ""}
-                  <span class="pill pill-muted">目标 ${esc(rule.expectedModel || "—")} ≥ ${pct(rule.threshold)}</span>
+                  <span class="tag ${sm.tag}"><i class="dot ${sm.dot}"></i>${sm.text}</span>
+                  ${
+                    exposedModel
+                      ? `<button class="model-chip" type="button" data-copy="${esc(exposedModel)}" title="点击复制并在客户端中选用此模型">
+                           <span>${esc(exposedModel)}</span>
+                           <span class="copy-tag">复制</span>
+                         </button>`
+                      : ""
+                  }
+                  ${!rule.enabled ? `<span class="tag tag-muted">已停用</span>` : ""}
                 </div>
-                <div class="rule-meta">
+                <div class="pool-meta">
+                  <span>目标 <strong>${esc(rule.expectedModel || "—")}</strong> ≥ ${pct(rule.threshold)}</span>
+                  <span class="sep">·</span>
                   <span>${esc(scheduleTextForRule(rule))}</span>
-                  <span>兜底：${fallbackLabel(rule.fallbackMode)}</span>
-                  <span>候选模型：${rule.candidates.length} 个</span>
-                  <span>上次检测：${fmtTime(rule.lastHuntAt)}</span>
+                  <span class="sep">·</span>
+                  <span>兜底 ${fallbackLabel(rule.fallbackMode)}</span>
+                  <span class="sep">·</span>
+                  <span>${rule.candidates.length} 个候选</span>
+                  ${rule.lastHuntAt ? `<span class="sep">·</span><span>上次 ${fmtShortTime(rule.lastHuntAt)}</span>` : ""}
                 </div>
               </div>
+
               <div class="btn-group">
                 ${
                   isRunning
-                    ? `<button class="btn btn-danger btn-sm" type="button" data-act="cancel" data-rule="${esc(rule.id)}">停止检测</button>`
-                    : `<button class="btn btn-primary btn-sm" type="button" data-act="hunt" data-rule="${esc(rule.id)}">立即检测</button>
-                       <button class="btn btn-secondary btn-sm" type="button" data-act="hunt-full" data-rule="${esc(rule.id)}" title="忽略冷却并从第 1 个重新开始">重扫</button>`
+                    ? `<button class="btn btn-danger btn-xs" type="button" data-act="cancel" data-rule="${esc(rule.id)}">停止</button>`
+                    : `<button class="btn btn-primary btn-xs" type="button" data-act="hunt" data-rule="${esc(rule.id)}">立即检测</button>
+                       <button class="btn btn-secondary btn-xs" type="button" data-act="hunt-full" data-rule="${esc(rule.id)}" title="忽略冷却重扫">重扫</button>`
                 }
-                <button class="btn btn-secondary btn-sm" type="button" data-act="edit" data-rule="${esc(rule.id)}">选模型 / 设置</button>
                 ${
-                  rule.activeCandidateId
-                    ? `<button class="btn btn-ghost btn-sm" type="button" data-act="unlock" data-rule="${esc(rule.id)}">解锁</button>`
+                  exposedModel
+                    ? `<button class="btn btn-ghost btn-xs" type="button" data-act="sync-group" data-rule="${esc(rule.id)}" title="同步 Magpie 分组">同步分组</button>`
                     : ""
                 }
-                <button class="btn btn-ghost btn-sm" type="button" data-act="delete" data-rule="${esc(rule.id)}">删除</button>
+                <button class="btn btn-secondary btn-xs" type="button" data-act="edit" data-rule="${esc(rule.id)}">编辑</button>
+                ${
+                  rule.activeCandidateId
+                    ? `<button class="btn btn-ghost btn-xs" type="button" data-act="unlock" data-rule="${esc(rule.id)}">解锁</button>`
+                    : ""
+                }
+                <button class="btn btn-ghost btn-xs" type="button" data-act="delete" data-rule="${esc(rule.id)}">删除</button>
+              </div>
+            </div>
+
+            <div class="lock-bar ${lockCls}">
+              <div class="lock-left">${lockLeft}</div>
+              <div class="lock-right">
+                ${syncHint ? `<span>${esc(syncHint)}</span>` : ""}
               </div>
             </div>
 
             ${
-              exposedModel
-                ? `<div class="exposed-bar">
-                     <div class="exposed-left">
-                       <span class="muted">在 Magpie / 客户端中选择此模型：</span>
-                       <code class="exposed-model">${esc(exposedModel)}</code>
-                       <button class="btn btn-secondary btn-xs" type="button" data-copy="${esc(exposedModel)}">复制模型名</button>
-                       ${gsBadge}
-                     </div>
-                     <div class="btn-group">
-                       <button class="btn btn-ghost btn-xs" type="button" data-act="sync-group" data-rule="${esc(rule.id)}">立即同步分组</button>
-                     </div>
+              gs && !gs.ok && !gs.skipped
+                ? `<div class="sync-error-bar">
+                     <span>分组同步未成功：${esc(gs.error || "未知错误")}</span>
                      ${
-                       gs && !gs.ok && !gs.skipped
-                         ? `<div class="exposed-err">
-                              <span>分组同步未成功：${esc(gs.error || "未知错误")}</span>
-                              ${
-                                gs.fallbackCommand
-                                  ? `<button class="btn btn-ghost btn-xs" type="button" data-copy="${esc(gs.fallbackCommand)}">复制手动命令</button>`
-                                  : ""
-                              }
-                            </div>`
+                       gs.fallbackCommand
+                         ? `<button class="btn btn-secondary btn-xs" type="button" data-copy="${esc(gs.fallbackCommand)}">复制手动命令</button>`
                          : ""
                      }
                    </div>`
                 : ""
             }
 
-            <div class="active-banner ${bannerCls}">
-              <div>${bannerText}</div>
-              <div class="muted">${esc(rule.lastSummary && activeCand ? rule.lastSummary : "")}</div>
-            </div>
-
-            <div class="cand-table">${candRows || '<div class="muted">暂无候选模型，请点击「选模型 / 设置」勾选。</div>'}</div>
+            <div class="cand-list">${candRows || '<div class="pane-empty">暂无候选模型，点击「编辑」从 Magpie 列表勾选</div>'}</div>
           </article>
         `;
       })
@@ -403,7 +450,7 @@
   function renderHistory(items = []) {
     const box = $("#history-list");
     if (!items.length) {
-      box.innerHTML = `<div class="empty"><h3>暂无检测记录</h3><p>点击任一优选池的「立即检测」即可查看完整指纹比对与分组切换轨迹。</p></div>`;
+      box.innerHTML = `<div class="empty"><h3>暂无检测记录</h3><p>点击任意优选池的「立即检测」即可查看完整指纹比对与单锁定切换记录。</p></div>`;
       return;
     }
     box.innerHTML = items
@@ -413,30 +460,30 @@
           .map(
             (r, i) => `
             <div class="cand-sub">
-              #${i + 1} <strong>${esc(r.label)}</strong> (<code>${esc(r.route)}</code>) ·
+              #${i + 1} <strong>${esc(r.label)}</strong> (<span class="mono">${esc(r.route)}</span>) ·
               ${esc(r.status)} · 匹配度 ${pct(r.probability)} · ${esc(r.reason || r.error || "")}
             </div>`,
           )
           .join("");
         return `
-          <div class="card hist-card">
+          <div class="hist-item">
             <div class="hist-top">
-              <div class="rule-title-line">
+              <div class="pool-title-row">
                 <strong>${esc(item.ruleName)}</strong>
-                <span class="pill ${sm.cls}">${sm.text}</span>
-                <span class="pill pill-muted">探测 ${item.probesUsed}/${item.totalCandidates}</span>
-                <span class="pill pill-muted">${esc(item.reason)}</span>
+                <span class="tag ${sm.tag}">${sm.text}</span>
+                <span class="tag tag-muted">探测 ${item.probesUsed}/${item.totalCandidates}</span>
+                <span class="tag tag-muted">${esc(item.reason)}</span>
               </div>
-              <span class="muted">${fmtTime(item.finishedAt)} · ${((item.durationMs || 0) / 1000).toFixed(1)}s</span>
+              <span class="muted num">${fmtTime(item.finishedAt)} · ${((item.durationMs || 0) / 1000).toFixed(1)}s</span>
             </div>
             <div>${esc(item.summary)}</div>
             ${
               item.switched
-                ? `<div class="cand-sub">单锁定切换：<code>${esc(item.switchedFrom || "无")}</code> → <code>${esc(item.switchedTo || "无")}</code></div>`
+                ? `<div class="cand-sub mono">${esc(item.switchedFrom || "无")} → ${esc(item.switchedTo || "无")}</div>`
                 : ""
             }
             <details class="hist-details">
-              <summary>查看本轮 ${item.results?.length || 0} 个候选明细</summary>
+              <summary>展开本轮 ${item.results?.length || 0} 个候选明细</summary>
               <div style="margin-top:6px;display:grid;gap:4px;">${rows}</div>
             </details>
           </div>
@@ -479,7 +526,7 @@
   function renderExistingGroupsDatalist() {
     const dl = $("#existing-groups-list");
     dl.innerHTML = (magpieInfo.groups || [])
-      .map((g) => `<option value="${esc(g.id)}">${esc(g.name)} (${g.members.length} 个成员)</option>`)
+      .map((g) => `<option value="${esc(g.id)}">${esc(g.name)} (${g.members.length})</option>`)
       .join("");
   }
 
@@ -490,7 +537,7 @@
     sel.innerHTML =
       `<option value="">全部来源 (${(magpieInfo.models || []).length})</option>` +
       providers
-        .map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? "selected" : ""}>${esc(p.name)} (${esc(p.id)})</option>`)
+        .map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? "selected" : ""}>${esc(p.name)}</option>`)
         .join("");
   }
 
@@ -509,13 +556,13 @@
     const raw = $("#rf-sync-group").value.trim().replace(/^group\//i, "");
     const el = $("#rf-group-preview");
     if (!raw) {
-      el.innerHTML = "留空则不创建 Magpie 分组（仅按高级设置中的触发规则切换）";
+      el.textContent = "未填写分组 ID，保存后仅按高级设置中的触发规则切换";
       return;
     }
     const exists = (magpieInfo.groups || []).some((g) => g.id.toLowerCase() === raw.toLowerCase());
     el.innerHTML = exists
-      ? `将更新已有分组 <code>group/${esc(raw)}</code>，客户端直接选此模型即可`
-      : `将自动创建新分组 <code>group/${esc(raw)}</code>，检测达标后单锁定并供客户端选用`;
+      ? `将更新现有分组 <code>group/${esc(raw)}</code>，命中阈值后单锁定模型并自动生效`
+      : `分组不存在将自动创建 <code>group/${esc(raw)}</code>，客户端选此模型即可使用`;
   }
 
   function syncDraftDefaultsFromModel(modelId) {
@@ -533,21 +580,17 @@
   function renderModelPicker() {
     const listEl = $("#mp-list");
     const selectedSet = new Set(draftCandidates.filter((c) => c.source !== "manual").map(candUid));
-    $("#mp-selected-badge").textContent = `已选 ${draftCandidates.length} 个`;
+    $("#mp-selected-badge").textContent = String(draftCandidates.length);
 
     const allModels = magpieInfo.models || [];
     if (allModels.length === 0) {
-      listEl.innerHTML = `
-        <div class="muted" style="padding:12px;text-align:center;">
-          暂未从 Magpie 读取到模型列表（请确认 Magpie 网关正在运行或已配置供应商，点右上角「刷新列表」重试；也可在下方「高级选项」添加外部端点）。
-        </div>
-      `;
+      listEl.innerHTML = `<div class="pane-empty">未从 Magpie 读取到模型，请确认网关已启动后点「刷新」；或在下方高级选项添加外部端点。</div>`;
       return;
     }
 
     const filtered = getFilteredMagpieModels();
     if (filtered.length === 0) {
-      listEl.innerHTML = `<div class="muted" style="padding:12px;text-align:center;">没有匹配的模型，请调整搜索关键词或来源筛选。</div>`;
+      listEl.innerHTML = `<div class="pane-empty">无匹配模型，请调整关键词或来源筛选</div>`;
       return;
     }
 
@@ -555,18 +598,15 @@
       .map((m) => {
         const checked = selectedSet.has(m.uid);
         return `
-          <label class="model-pick-row ${checked ? "is-selected" : ""}">
-            <div class="model-pick-main">
+          <label class="pick-row ${checked ? "is-selected" : ""}">
+            <div class="pick-left">
               <input type="checkbox" data-pick-uid="${esc(m.uid)}" ${checked ? "checked" : ""}>
-              <div>
-                <div class="model-pick-name">${esc(m.model)}</div>
-                <div class="cand-sub"><code>${esc(m.route)}</code>${m.keyName ? ` · ${esc(m.keyName)}` : ""}</div>
+              <div style="min-width:0;">
+                <div class="pick-name">${esc(m.model)}</div>
+                <div class="pick-sub mono">${esc(m.providerName)}${m.keyName ? ` · ${esc(m.keyName)}` : ""}</div>
               </div>
             </div>
-            <div class="model-pick-tags">
-              <span class="pill pill-muted">${esc(m.providerName)}</span>
-              ${m.isAccount ? `<span class="pill pill-accent">订阅账号</span>` : m.keyHint ? `<span class="pill pill-muted">${esc(m.keyHint)}</span>` : ""}
-            </div>
+            <span class="tag tag-muted">${esc(m.isAccount ? "订阅" : m.providerId)}</span>
           </label>
         `;
       })
@@ -575,53 +615,31 @@
 
   function renderDraftCandidates() {
     const box = $("#rf-candidates");
-    $("#mp-selected-badge").textContent = `已选 ${draftCandidates.length} 个`;
+    $("#mp-selected-badge").textContent = String(draftCandidates.length);
     if (draftCandidates.length === 0) {
-      box.innerHTML = `<div class="muted">尚未选择任何候选模型。请在上方搜索并勾选要参与指纹检测的模型。</div>`;
+      box.innerHTML = `<div class="pane-empty">请在左侧勾选需要检测的候选模型</div>`;
       return;
     }
 
     box.innerHTML = draftCandidates
       .map((c, idx) => {
+        const numStr = String(idx + 1).padStart(2, "0");
         if (c.source === "manual") {
           return `
-            <div class="cand-edit-item" data-cidx="${idx}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <strong>#${idx + 1} 外部自定义端点</strong>
-                <div class="btn-group">
-                  <label class="check"><input type="checkbox" data-field="enabled" ${c.enabled !== false ? "checked" : ""}> 启用</label>
+            <div class="manual-card" data-cidx="${idx}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span class="cand-num">${numStr} · 外部端点</span>
+                <div class="queue-right">
                   <button class="btn btn-ghost btn-xs" type="button" data-cact="up" ${idx === 0 ? "disabled" : ""}>↑</button>
                   <button class="btn btn-ghost btn-xs" type="button" data-cact="down" ${idx === draftCandidates.length - 1 ? "disabled" : ""}>↓</button>
-                  <button class="btn btn-danger btn-xs" type="button" data-cact="rm">移除</button>
+                  <button class="btn btn-ghost btn-xs" type="button" data-cact="rm">✕</button>
                 </div>
               </div>
-              <div class="cand-edit-grid">
-                <label class="field">
-                  <span>显示名称</span>
-                  <input type="text" data-field="label" value="${esc(c.label)}" placeholder="外部中转">
-                </label>
-                <label class="field">
-                  <span>Base URL</span>
-                  <input type="text" data-field="baseUrl" value="${esc(c.baseUrl)}" placeholder="https://api.example.com/v1">
-                </label>
-                <label class="field">
-                  <span>API Key（仅写 secrets.json，留空保留）</span>
-                  <input type="password" data-field="apiKey" value="${esc(c.apiKey || "")}" placeholder="${c.hasSecret ? "已保存密钥" : "sk-..."}" autocomplete="off">
-                </label>
-                <label class="field">
-                  <span>模型 ID</span>
-                  <input type="text" data-field="model" value="${esc(c.model)}" placeholder="gpt-6.3a">
-                </label>
-                <label class="field">
-                  <span>协议</span>
-                  <select data-field="api">
-                    <option value="auto" ${c.api === "auto" ? "selected" : ""}>自动</option>
-                    <option value="responses" ${c.api === "responses" ? "selected" : ""}>Responses</option>
-                    <option value="chat_completions" ${c.api === "chat_completions" ? "selected" : ""}>Chat Completions</option>
-                    <option value="messages" ${c.api === "messages" ? "selected" : ""}>Anthropic Messages</option>
-                    <option value="gemini" ${c.api === "gemini" ? "selected" : ""}>Gemini</option>
-                  </select>
-                </label>
+              <div class="manual-grid">
+                <input type="text" data-field="label" value="${esc(c.label)}" placeholder="名称">
+                <input type="text" data-field="model" value="${esc(c.model)}" placeholder="模型 ID">
+                <input type="text" data-field="baseUrl" value="${esc(c.baseUrl)}" placeholder="https://api.example.com/v1">
+                <input type="password" data-field="apiKey" value="${esc(c.apiKey || "")}" placeholder="${c.hasSecret ? "已存密钥" : "API Key"}" autocomplete="off">
               </div>
             </div>
           `;
@@ -629,28 +647,25 @@
 
         const route = c.providerId ? `${c.providerId}/${c.model}` : c.model;
         return `
-          <div class="cand-edit-item" data-cidx="${idx}">
-            <div class="cand-edit-compact">
-              <div class="cand-edit-compact-left">
-                <span class="cand-idx">${idx + 1}</span>
-                <div>
-                  <div class="cand-name">${esc(c.label)}</div>
-                  <div class="cand-sub"><code>${esc(route)}</code>${c.keyId ? ` · ${esc(c.keyId)}` : ""}</div>
-                </div>
+          <div class="queue-row" data-cidx="${idx}">
+            <div class="queue-left">
+              <span class="cand-num">${numStr}</span>
+              <div style="min-width:0;">
+                <div class="pick-name">${esc(c.label)}</div>
+                <div class="pick-sub mono">${esc(route)}</div>
               </div>
-              <div class="btn-group">
-                <select class="api-mini" data-field="api" title="检测协议">
-                  <option value="auto" ${c.api === "auto" ? "selected" : ""}>协议: 自动</option>
-                  <option value="responses" ${c.api === "responses" ? "selected" : ""}>Responses</option>
-                  <option value="chat_completions" ${c.api === "chat_completions" ? "selected" : ""}>Chat</option>
-                  <option value="messages" ${c.api === "messages" ? "selected" : ""}>Anthropic</option>
-                  <option value="gemini" ${c.api === "gemini" ? "selected" : ""}>Gemini</option>
-                </select>
-                <label class="check"><input type="checkbox" data-field="enabled" ${c.enabled !== false ? "checked" : ""}> 启用</label>
-                <button class="btn btn-ghost btn-xs" type="button" data-cact="up" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
-                <button class="btn btn-ghost btn-xs" type="button" data-cact="down" ${idx === draftCandidates.length - 1 ? "disabled" : ""} title="下移">↓</button>
-                <button class="btn btn-danger btn-xs" type="button" data-cact="rm">移除</button>
-              </div>
+            </div>
+            <div class="queue-right">
+              <select class="api-mini" data-field="api" title="检测协议">
+                <option value="auto" ${c.api === "auto" ? "selected" : ""}>自动</option>
+                <option value="responses" ${c.api === "responses" ? "selected" : ""}>Resp</option>
+                <option value="chat_completions" ${c.api === "chat_completions" ? "selected" : ""}>Chat</option>
+                <option value="messages" ${c.api === "messages" ? "selected" : ""}>Anth</option>
+                <option value="gemini" ${c.api === "gemini" ? "selected" : ""}>Gem</option>
+              </select>
+              <button class="btn btn-ghost btn-xs" type="button" data-cact="up" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-cact="down" ${idx === draftCandidates.length - 1 ? "disabled" : ""}>↓</button>
+              <button class="btn btn-ghost btn-xs" type="button" data-cact="rm">✕</button>
             </div>
           </div>
         `;
@@ -662,7 +677,7 @@
     const preset = $("#rf-interval-preset");
     const custom = $("#rf-interval-custom");
     const globalMins = appState?.settings?.intervalMinutes || 30;
-    preset.options[0].textContent = `跟随全局默认（${fmtInterval(globalMins)}）`;
+    preset.options[0].textContent = `跟随全局（${fmtInterval(globalMins)}）`;
 
     if (!rule) {
       preset.value = "inherit";
@@ -704,7 +719,7 @@
   function openRuleModal(rule = null, prefill = null) {
     const isEdit = Boolean(rule);
     groupIdDirty = isEdit;
-    $("#rule-modal-title").textContent = isEdit ? `编辑模型优选 · ${rule.name}` : "新建模型优选（选择 Magpie 已有模型）";
+    $("#rule-modal-title").textContent = isEdit ? `编辑优选池 · ${rule.name}` : "新建模型优选";
     $("#rf-id").value = rule?.id || "";
     $("#rf-name").value = rule?.name || prefill?.name || "";
     $("#rf-expected").value = rule?.expectedModel || prefill?.expectedModel || "";
@@ -743,11 +758,7 @@
     $("#mp-search").value = prefill?.search || "";
     renderExistingGroupsDatalist();
     renderProviderFilterOptions();
-    if (!rule && !prefill && focusProvider) {
-      $("#mp-provider").value = focusProvider;
-    } else {
-      $("#mp-provider").value = "";
-    }
+    $("#mp-provider").value = !rule && !prefill && focusProvider ? focusProvider : "";
     updateGroupPreview();
     renderModelPicker();
     renderDraftCandidates();
@@ -757,7 +768,7 @@
   function openImportModal() {
     const groups = magpieInfo.groups || [];
     if (groups.length === 0) {
-      toast("未在 Magpie 中发现可导入的已有分组（可直接点击「新建模型优选」，保存时会自动创建分组）。", "error");
+      toast("未发现可导入的已有分组，可直接点击「+ 新建优选」自动创建分组。", "error");
       return;
     }
     $("#imp-group").innerHTML = groups
@@ -771,34 +782,33 @@
   }
 
   async function refreshAll() {
-    const [state, providers] = await Promise.all([api("/api/state"), api("/api/providers")]);
+    const [state, providers] = await Promise.all([apiGet("api/state"), apiGet("api/providers")]);
     appState = state;
     magpieInfo = providers;
     renderHeader();
-    renderKpis();
     renderSuggestedPools();
     renderRules();
     renderSettings();
   }
 
   async function refreshHistory() {
-    const data = await api("/api/history?limit=100");
+    const data = await apiGet("api/history?limit=100");
     renderHistory(data.items || []);
   }
 
   async function loadCatalog() {
     try {
-      const data = await api("/api/catalog");
+      const data = await apiGet("api/catalog");
       catalogModels = data.models || [];
       renderCatalog();
     } catch {
-      // 离线无参考库清单时仍允许手填模型名
+      // 离线允许手填模型名
     }
   }
 
   function connectEvents() {
     if (eventSource) eventSource.close();
-    eventSource = new EventSource(`/api/events?key=${encodeURIComponent(token)}`);
+    eventSource = new EventSource(apiUrl("api/events"));
     const refreshSoon = () => refreshAll().catch(() => {});
     eventSource.addEventListener("state:changed", refreshSoon);
     eventSource.addEventListener("hunt:start", () => refreshSoon());
@@ -811,13 +821,13 @@
       const d = JSON.parse(ev.data);
       const cur = liveProbe.get(d.ruleId) || { candidateId: d.candidateId, sampleText: "" };
       cur.candidateId = d.candidateId;
-      cur.sampleText = `样本#${d.sampleIndex + 1} ${d.count}/${d.expectedCount}`;
+      cur.sampleText = `#${d.sampleIndex + 1} ${d.count}/${d.expectedCount}`;
       liveProbe.set(d.ruleId, cur);
       renderRules();
     });
     eventSource.addEventListener("hunt:candidate", (ev) => {
       const d = JSON.parse(ev.data);
-      if (d.status === "matched") toast(`命中 ${d.label} (${pct(d.probability)})，已单锁定并自动更新分组`, "ok");
+      if (d.status === "matched") toast(`命中 ${d.label} (${pct(d.probability)})，已单锁定并更新分组`, "ok");
       refreshSoon();
     });
     eventSource.addEventListener("hunt:complete", (ev) => {
@@ -829,10 +839,10 @@
     });
   }
 
-  // 标签切换
-  $$(".tab").forEach((btn) => {
+  // 分段视图切换
+  $$(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      $$(".tab").forEach((t) => {
+      $$(".seg-btn").forEach((t) => {
         const active = t === btn;
         t.classList.toggle("active", active);
         t.setAttribute("aria-selected", String(active));
@@ -841,7 +851,7 @@
       $("#tab-rules").hidden = tab !== "rules";
       $("#tab-history").hidden = tab !== "history";
       $("#tab-settings").hidden = tab !== "settings";
-      if (tab === "history") refreshHistory().catch(() => {});
+      if (tab === "history") refreshHistory().catch((e) => toast(e.message, "error"));
       if (tab === "settings") renderSettings();
     });
   });
@@ -854,7 +864,7 @@
   $("#btn-refresh-models").addEventListener("click", async () => {
     try {
       await refreshAll();
-      toast(`已刷新，共发现 ${(magpieInfo.models || []).length} 个 Magpie 模型`, "ok");
+      toast(`已刷新，发现 ${(magpieInfo.models || []).length} 个 Magpie 模型`, "ok");
     } catch (e) {
       toast(e.message, "error");
     }
@@ -891,7 +901,7 @@
           enabled: true,
         }));
         openRuleModal(null, {
-          name: `${sp.expectedModel} 指纹优选`,
+          name: `${sp.expectedModel} 优选`,
           expectedModel: sp.expectedModel,
           syncGroupId: sp.suggestedGroupId,
           search: sp.expectedModel,
@@ -911,50 +921,53 @@
 
     try {
       if (act === "hunt") {
-        await api(`/api/rules/${encodeURIComponent(ruleId)}/hunt`, { method: "POST", body: JSON.stringify({}) });
-        toast(`已启动「${rule.name}」顺序指纹检测`);
+        await apiPost(`api/rules/${encodeURIComponent(ruleId)}/hunt`, {});
+        toast(`已启动「${rule.name}」顺序检测`);
         await refreshAll();
       } else if (act === "hunt-full") {
-        await api(`/api/rules/${encodeURIComponent(ruleId)}/hunt`, {
-          method: "POST",
-          body: JSON.stringify({ forceFullScan: true }),
-        });
+        await apiPost(`api/rules/${encodeURIComponent(ruleId)}/hunt`, { forceFullScan: true });
         toast(`已启动「${rule.name}」全量重扫`);
         await refreshAll();
       } else if (act === "cancel") {
-        await api(`/api/rules/${encodeURIComponent(ruleId)}/cancel`, { method: "POST", body: JSON.stringify({}) });
-        toast("正在取消检测…");
+        await apiPost(`api/rules/${encodeURIComponent(ruleId)}/cancel`, {});
+        toast("正在停止检测…");
       } else if (act === "edit") {
         openRuleModal(rule);
       } else if (act === "sync-group") {
-        const res = await api(`/api/rules/${encodeURIComponent(ruleId)}/sync-group`, {
-          method: "POST",
-          body: JSON.stringify({}),
-        });
+        const res = await apiPost(`api/rules/${encodeURIComponent(ruleId)}/sync-group`, {});
         if (res.ok) {
-          const actionText = res.sync?.cli?.action === "created" ? "已自动创建分组" : "已同步更新分组";
-          toast(`${actionText}：${res.sync?.cli?.exposedModel || ""}`, "ok");
+          const verb = res.sync?.cli?.action === "created" ? "已自动创建分组" : "已同步更新分组";
+          toast(`${verb}：${res.sync?.cli?.exposedModel || ""}`, "ok");
         } else {
           toast(`分组同步失败：${res.sync?.cli?.error || "请检查 magpie CLI"}`, "error");
         }
         await refreshAll();
       } else if (act === "delete") {
-        if (!confirm(`确定删除优选池「${rule.name}」吗？`)) return;
-        await api(`/api/rules/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+        // 沙盒 iframe 无 allow-modals，避免使用 window.confirm；改为按钮二次确认
+        if (btn.dataset.armed !== "1") {
+          btn.dataset.armed = "1";
+          btn.textContent = "确认删除?";
+          btn.classList.remove("btn-ghost");
+          btn.classList.add("btn-danger");
+          setTimeout(() => {
+            if (btn.isConnected && btn.dataset.armed === "1") {
+              btn.dataset.armed = "0";
+              btn.textContent = "删除";
+              btn.classList.remove("btn-danger");
+              btn.classList.add("btn-ghost");
+            }
+          }, 4000);
+          return;
+        }
+        await apiPost(`api/rules/${encodeURIComponent(ruleId)}/delete`, {});
         toast("已删除优选池", "ok");
         await refreshAll();
       } else if (act === "lock") {
-        await api(`/api/rules/${encodeURIComponent(ruleId)}/lock`, {
-          method: "POST",
-          body: JSON.stringify({ candidateId: candId }),
-        });
-        toast("已手动单锁定并同步分组", "ok");
+        await apiPost(`api/rules/${encodeURIComponent(ruleId)}/lock`, { candidateId: candId });
+        toast("已单锁定并同步分组", "ok");
         await refreshAll();
       } else if (act === "unlock") {
-        await api(`/api/rules/${encodeURIComponent(ruleId)}/lock`, {
-          method: "POST",
-          body: JSON.stringify({ candidateId: null }),
-        });
+        await apiPost(`api/rules/${encodeURIComponent(ruleId)}/lock`, { candidateId: null });
         toast("已解除锁定", "ok");
         await refreshAll();
       } else if (act === "up" || act === "down") {
@@ -963,10 +976,7 @@
         const swap = act === "up" ? idx - 1 : idx + 1;
         if (idx >= 0 && swap >= 0 && swap < order.length) {
           [order[idx], order[swap]] = [order[swap], order[idx]];
-          await api(`/api/rules/${encodeURIComponent(ruleId)}/candidates/reorder`, {
-            method: "POST",
-            body: JSON.stringify({ order }),
-          });
+          await apiPost(`api/rules/${encodeURIComponent(ruleId)}/candidates/reorder`, { order });
           await refreshAll();
         }
       }
@@ -1002,11 +1012,11 @@
 
   $("#mp-refresh").addEventListener("click", async () => {
     try {
-      magpieInfo = await api("/api/providers");
+      magpieInfo = await apiGet("api/providers");
       renderExistingGroupsDatalist();
       renderProviderFilterOptions();
       renderModelPicker();
-      toast(`已刷新模型列表（共 ${(magpieInfo.models || []).length} 个）`, "ok");
+      toast(`已刷新，共 ${(magpieInfo.models || []).length} 个模型`, "ok");
     } catch (err) {
       toast(err.message, "error");
     }
@@ -1088,27 +1098,26 @@
   });
 
   $("#rf-candidates").addEventListener("change", (ev) => {
-    const item = ev.target.closest(".cand-edit-item");
+    const item = ev.target.closest("[data-cidx]");
     if (!item) return;
     const idx = Number(item.dataset.cidx);
     const field = ev.target.dataset.field;
     if (!field || !draftCandidates[idx]) return;
-    if (field === "enabled") draftCandidates[idx].enabled = ev.target.checked;
-    else draftCandidates[idx][field] = ev.target.value;
+    draftCandidates[idx][field] = ev.target.type === "checkbox" ? ev.target.checked : ev.target.value;
   });
 
   $("#rf-candidates").addEventListener("input", (ev) => {
-    const item = ev.target.closest(".cand-edit-item");
+    const item = ev.target.closest("[data-cidx]");
     if (!item) return;
     const idx = Number(item.dataset.cidx);
     const field = ev.target.dataset.field;
-    if (!field || !draftCandidates[idx] || field === "enabled") return;
+    if (!field || !draftCandidates[idx] || ev.target.type === "checkbox") return;
     draftCandidates[idx][field] = ev.target.value;
   });
 
   $("#rf-candidates").addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-cact]");
-    const item = ev.target.closest(".cand-edit-item");
+    const item = ev.target.closest("[data-cidx]");
     if (!btn || !item) return;
     const idx = Number(item.dataset.cidx);
     const act = btn.dataset.cact;
@@ -1128,7 +1137,7 @@
     const id = $("#rf-id").value.trim();
     const expectedModel = $("#rf-expected").value.trim();
     const syncGroupId = $("#rf-sync-group").value.trim().replace(/^group\//i, "");
-    const name = $("#rf-name").value.trim() || `${expectedModel || syncGroupId || "模型"} 指纹优选`;
+    const name = $("#rf-name").value.trim() || `${expectedModel || syncGroupId || "模型"} 优选`;
     const intervalCfg = readIntervalFromForm();
     const extraTriggers = $("#rf-triggers").value.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
     const triggers = syncGroupId ? [...new Set([`group/${syncGroupId}`, ...extraTriggers])] : extraTriggers;
@@ -1158,11 +1167,11 @@
 
     try {
       if (id) {
-        const res = await api(`/api/rules/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(payload) });
+        const res = await apiPost(`api/rules/${encodeURIComponent(id)}/update`, payload);
         const gMsg = res.sync?.cli?.ok ? ` · 已同步 ${res.sync.cli.exposedModel}` : "";
         toast(`已更新优选池${gMsg}`, "ok");
       } else {
-        const res = await api("/api/rules", { method: "POST", body: JSON.stringify(payload) });
+        const res = await apiPost("api/rules", payload);
         const gMsg = res.sync?.cli?.ok
           ? ` · ${res.sync.cli.action === "created" ? "已自动创建" : "已更新"} ${res.sync.cli.exposedModel}`
           : "";
@@ -1185,18 +1194,15 @@
     const rawInt = $("#imp-interval").value;
     const checkIntervalMinutes = rawInt === "" ? null : Number(rawInt);
     try {
-      await api("/api/rules/import-group", {
-        method: "POST",
-        body: JSON.stringify({
-          groupId: $("#imp-group").value,
-          expectedModel: $("#imp-expected").value.trim(),
-          threshold: Number($("#imp-threshold").value) / 100,
-          checkIntervalMinutes,
-          huntNow: $("#imp-hunt-now").checked,
-        }),
+      await apiPost("api/rules/import-group", {
+        groupId: $("#imp-group").value,
+        expectedModel: $("#imp-expected").value.trim(),
+        threshold: Number($("#imp-threshold").value) / 100,
+        checkIntervalMinutes,
+        huntNow: $("#imp-hunt-now").checked,
       });
       $("#import-modal").hidden = true;
-      toast("已导入路由分组并启用单锁定同步", "ok");
+      toast("已导入分组并启用单锁定同步", "ok");
       await refreshAll();
     } catch (err) {
       toast(err.message, "error");
@@ -1224,8 +1230,8 @@
       dataSource: $("#set-data-source").value.split(/\n+/).map((s) => s.trim()).filter(Boolean),
     };
     try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
-      toast("设置已保存并更新质检调度", "ok");
+      await apiPost("api/settings/update", payload);
+      toast("设置已保存", "ok");
       await refreshAll();
     } catch (err) {
       toast(err.message, "error");
@@ -1234,7 +1240,7 @@
 
   $("#btn-force-sync").addEventListener("click", async () => {
     try {
-      const res = await api("/api/sync", { method: "POST", body: JSON.stringify({}) });
+      const res = await apiPost("api/sync", {});
       const groupResults = Object.values(res.sync?.groups || {});
       const okGroups = groupResults.filter((g) => g.ok).length;
       const msg = res.sync?.middleware?.ok
@@ -1253,6 +1259,6 @@
       loadCatalog();
     })
     .catch((err) => {
-      toast(`初始化失败：${err.message}`, "error");
+      toast(err.message, "error");
     });
 })();

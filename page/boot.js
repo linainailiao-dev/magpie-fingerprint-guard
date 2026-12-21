@@ -58,7 +58,9 @@
 
   try {
     const svc = window.magpie?.service;
-    if (typeof svc === "string" && /^https?:\/\//.test(svc)) service = svc;
+    if (typeof svc === "string" && (/^https?:\/\//.test(svc) || svc.startsWith("/"))) {
+      service = svc;
+    }
   } catch {
     // 桌面模式直接走回环地址
   }
@@ -78,7 +80,13 @@
     // 无上下文
   }
 
-  const go = (base) => location.replace(base + (base.includes("?") ? "&" : "?") + query.toString());
+  const go = (rawBase) => {
+    const [pathPart, qsPart] = String(rawBase || "").split("?");
+    const normPath = pathPart.endsWith("/") ? pathPart : `${pathPart}/`;
+    const merged = new URLSearchParams(qsPart || "");
+    for (const [k, v] of query.entries()) merged.set(k, v);
+    location.replace(`${normPath}?${merged.toString()}`);
+  };
 
   retry.hidden = false;
   retry.addEventListener("click", () => location.reload());
