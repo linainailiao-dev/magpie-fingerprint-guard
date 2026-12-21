@@ -82,3 +82,32 @@ test("non-streaming JSON has no TTFT and default effort does not modify the requ
   assert.equal(result.analysis.used_outputs, 1);
   assert.equal(result.ttftMs, null);
 });
+
+test("greeting sends 你好, skips non-visible events, stops on first text without loading fingerprint data", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  for (const [api, format] of Object.entries(protocols)) {
+    let closed = false;
+    let body;
+    const service = createDetectorService({
+      async fetchImpl(url, init) {
+        body = JSON.parse(init.body);
+        const packets = [format.thought, format.text(" "), format.text("你")];
+        const reader = {
+          async read() {
+            now += 10;
+            if (!packets.length) throw Error("read after first visible token");
+            return { value: new TextEncoder().encode(`data: ${JSON.stringify(packets.shift())}\n\n`) };
+          },
+          async cancel() { closed = true; },
+        };
+        return { ok: true, headers: { get: () => "text/event-stream" }, body: { getReader: () => reader } };
+      },
+    });
+    const speed = await service.measureGreeting({ ...target, api }, { effort: "high" });
+    assert.match(JSON.stringify(body), /你好/);
+    assert.equal(format.effort(body), "high");
+    assert.equal(speed.ttftMs, 30);
+    assert.equal(closed, true);
+  }
+});

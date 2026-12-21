@@ -109,7 +109,7 @@
               <input id="set-interval" type="number" min="1" max="10080" value="30">
             </label>
             <label class="field">
-              <span>每日定时探测上限（次）</span>
+              <span>每日定时探测上限（候选数）</span>
               <input id="set-daily-cap" type="number" min="1" max="10000" value="60">
             </label>
             <label class="field">
@@ -219,7 +219,7 @@
               <span>检测与路由策略</span>
               <select id="rf-selection">
                 <option value="first_match">首个达标即停 · 省额度</option>
-                <option value="fastest_ttft">全模型检测 · 首字最快优先</option>
+                <option value="fastest_ttft">全模型并发检测 · 首字最快优先</option>
               </select>
             </label>
             <label class="field">
@@ -388,7 +388,7 @@
               <span>检测与路由策略</span>
               <select id="imp-selection">
                 <option value="first_match">首个达标即停 · 省额度</option>
-                <option value="fastest_ttft">全模型检测 · 首字最快优先</option>
+                <option value="fastest_ttft">全模型并发检测 · 首字最快优先</option>
               </select>
             </label>
             <label class="field">

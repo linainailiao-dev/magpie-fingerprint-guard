@@ -21,7 +21,7 @@
   };
   let catalogModels = [];
   let draftCandidates = [];
-  let liveProbe = new Map(); // ruleId -> { candidateId, sampleText }
+  const liveProbe = new Map(); // ruleId -> Map(candidateId, 该候选本轮的实时状态)
   let eventSource = null;
   let groupIdDirty = false;
 
@@ -47,7 +47,7 @@
   const efforts = { "": "跟随模型默认", none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
 
   function selectionLabel(mode) {
-    return mode === "fastest_ttft" ? "全检 · 首字优先" : "首个达标即停";
+    return mode === "fastest_ttft" ? "并发 · 首字优先" : "首个达标即停";
   }
 
   function fmtTtft(value) {
@@ -226,6 +226,7 @@
   function candStatusBadge(st, isProbing, liveText) {
     if (isProbing) return `<span class="tag tag-info">探测中 ${esc(liveText || "")}</span>`;
     if (!st) return `<span class="tag tag-muted">未测</span>`;
+    if (st.status === "speed_only") return `<span class="tag tag-muted">已停止验指纹</span>`;
     if (st.status === "matched") return `<span class="tag tag-ok">命中 ${pct(st.probability)}</span>`;
     if (st.status === "mismatch") {
       return st.probability !== null
@@ -315,7 +316,7 @@
       box.innerHTML = `
         <div class="empty">
           <h3>还没有创建模型优选池</h3>
-          <p>从 Magpie 现有模型中勾选多个候选（例如 10 个 <code>gpt-6.3a</code>），设定对外分组名与定时质检周期：可选首个达标即停，或全检后锁定达标模型中首字最快的一个。</p>
+          <p>从 Magpie 现有模型中勾选多个候选（例如 10 个 <code>gpt-6.3a</code>），设定对外分组名与定时质检周期：可选首个达标即停，或并发问候测速、并发验指纹后锁定首字最快的达标项。</p>
           <div class="btn-group">
             <button id="empty-import" class="btn btn-secondary" type="button">导入已有分组</button>
             <button id="empty-create" class="btn btn-primary" type="button">+ 选择模型新建优选</button>
@@ -329,7 +330,7 @@
 
     box.innerHTML = rules
       .map((rule) => {
-        const isRunning = runningSet.has(rule.id) || rule.status === "hunting";
+        const isRunning = liveProbe.has(rule.id) || runningSet.has(rule.id) || rule.status === "hunting";
         const sm = statusMeta(isRunning ? "hunting" : rule.status);
         const activeCand = rule.activeCandidateId
           ? rule.candidates.find((c) => c.id === rule.activeCandidateId)
@@ -376,9 +377,9 @@
 
         const candRows = (rule.candidates || [])
           .map((c, idx) => {
-            const st = probeInfo?.results?.get(c.id) || rule.candidateStates?.[c.id];
+            const st = probeInfo?.get(c.id) || rule.candidateStates?.[c.id];
             const isActive = rule.activeCandidateId === c.id;
-            const isProbing = isRunning && probeInfo?.candidateId === c.id;
+            const isProbing = isRunning && Boolean(st?.sampleText);
             const route = c.providerId ? `${c.providerId}/${c.model}` : c.model;
             const topInfo = st?.topModel
               ? `${st.topModelName || st.topModel}${st.topProbability !== null ? ` (${pct(st.topProbability)})` : ""}`
@@ -399,8 +400,8 @@
                   <div class="cand-sub mono">${esc(route)}${c.keyId ? ` · ${esc(c.keyId)}` : ""}</div>
                 </div>
                 <div>
-                  ${candStatusBadge(st, isProbing, probeInfo?.sampleText)}
-                  <div class="cand-sub num" title="完整流式样本首段正文耗时的中位数，非流式无数据">首字 ${fmtTtft(st?.ttftMs)}</div>
+                  ${candStatusBadge(st, isProbing, st?.sampleText)}
+                  <div class="cand-sub num" title="并发比速使用「你好」到首段可见正文的耗时；省额度模式显示指纹样本中位数">首字 ${fmtTtft(st?.ttftMs)}</div>
                 </div>
                 <div class="cand-sub num cand-hide-sm" title="探测总耗时 · 有效采样数">${esc(latency)} · ${esc(st ? `${st.usedOutputs ?? 0}/${st.sampleCount ?? rule.sampleCount}` : "—")}</div>
                 <div class="cand-sub cand-hide-sm" title="${esc(st?.reason || "")}">${esc(topInfo)}</div>
@@ -452,7 +453,7 @@
                   isRunning
                     ? `<button class="btn btn-danger btn-xs" type="button" data-act="cancel" data-rule="${esc(rule.id)}">停止</button>`
                     : `<button class="btn btn-primary btn-xs" type="button" data-act="hunt" data-rule="${esc(rule.id)}">立即检测</button>
-                       ${rule.selectionMode === "fastest_ttft" ? "" : `<button class="btn btn-secondary btn-xs" type="button" data-act="hunt-full" data-rule="${esc(rule.id)}" title="仅本轮检测所有启用的候选，锁定达标且首字最快的模型。会增加采样用量。">单次全检比速</button>`}`
+                       ${rule.selectionMode === "fastest_ttft" ? "" : `<button class="btn btn-secondary btn-xs" type="button" data-act="hunt-full" data-rule="${esc(rule.id)}" title="仅本轮并发问候，再并发验证指纹。会增加请求用量。">单次并发比速</button>`}`
                 }
                 ${
                   exposedModel
@@ -523,7 +524,7 @@
               <div class="pool-title-row">
                 <strong>${esc(item.ruleName)}</strong>
                 <span class="tag ${sm.tag}">${sm.text}</span>
-                <span class="tag tag-muted">探测 ${item.probesUsed}/${item.totalCandidates}</span>
+                <span class="tag tag-muted">${item.greetingsUsed ? `问候 ${item.greetingsUsed} · ` : ""}指纹 ${item.probesUsed}/${item.totalCandidates}</span>
                 <span class="tag tag-muted">${esc(item.reason)}</span>
                 <span class="tag tag-muted">${selectionLabel(item.selectionMode)} · 思考 ${esc(item.effort || "默认")}</span>
               </div>
@@ -776,7 +777,7 @@
     const n = candidates.filter((c) => c.enabled !== false && !c.off).length;
     const samples = editing ? Number($("#rf-samples").value) || 3 : appState?.settings?.sampleCount || 3;
     $(`#${prefix}-scan-note`).textContent = full
-      ? `每轮检测 ${n} 个候选，约 ${n * samples} 次采样请求。只比较达标项，按首字中位数选最快，同速按列表顺序。`
+      ? `先并发发「你好」，再并发验指纹（最多 10 个模型同时进行）。${n} 个候选每轮最多 ${n * (1 + samples)} 次请求，按问候首字锁定最快达标项。`
       : "按顺序逐个检测，首个达标即停并更新分组。";
     $(`#${prefix}-apply-wrap`).hidden = !effort || !(effort in efforts) || (editing && !$("#rf-rewrite").checked);
     if (editing) {
@@ -908,33 +909,39 @@
     eventSource = new EventSource(apiUrl("api/events"));
     const refreshSoon = () => refreshAll().catch(() => {});
     eventSource.addEventListener("state:changed", refreshSoon);
+    // 同时几十条采样流，按帧合并渲染，每个候选独立显示两个阶段。
+    let paintPending = false;
+    function updateProbe(d, patch) {
+      let entries = liveProbe.get(d.ruleId);
+      if (!entries) liveProbe.set(d.ruleId, entries = new Map());
+      entries.set(d.candidateId, { ...entries.get(d.candidateId), ...patch });
+      if (paintPending) return;
+      paintPending = true;
+      requestAnimationFrame(() => {
+        paintPending = false;
+        renderRules();
+      });
+    }
     eventSource.addEventListener("hunt:start", (ev) => {
       const d = JSON.parse(ev.data);
-      liveProbe.set(d.ruleId, { results: new Map() });
+      liveProbe.set(d.ruleId, new Map());
       refreshSoon();
     });
     eventSource.addEventListener("hunt:probing", (ev) => {
       const d = JSON.parse(ev.data);
-      const results = liveProbe.get(d.ruleId)?.results || new Map();
-      liveProbe.set(d.ruleId, { results, candidateId: d.candidateId, sampleText: `${d.index + 1}/${d.total}` });
-      renderRules();
+      updateProbe(d, { ttftMs: d.ttftMs, sampleText: d.phase === "greeting" ? "问候测速" : "验指纹" });
+    });
+    eventSource.addEventListener("hunt:speed", (ev) => {
+      const d = JSON.parse(ev.data);
+      updateProbe(d, { ttftMs: d.ttftMs, sampleText: "待验指纹" });
     });
     eventSource.addEventListener("hunt:sample", (ev) => {
       const d = JSON.parse(ev.data);
-      const cur = liveProbe.get(d.ruleId) || { candidateId: d.candidateId, sampleText: "" };
-      cur.candidateId = d.candidateId;
-      cur.sampleText = `#${d.sampleIndex + 1} ${d.count}/${d.expectedCount}`;
-      liveProbe.set(d.ruleId, cur);
-      renderRules();
+      updateProbe(d, { sampleText: `#${d.sampleIndex + 1} ${d.count}/${d.expectedCount}` });
     });
     eventSource.addEventListener("hunt:candidate", (ev) => {
       const d = JSON.parse(ev.data);
-      const cur = liveProbe.get(d.ruleId);
-      if (cur) {
-        cur.results?.set(d.candidateId, d);
-        cur.candidateId = null;
-        renderRules();
-      }
+      updateProbe(d, { ...d, sampleText: "" });
     });
     eventSource.addEventListener("hunt:complete", (ev) => {
       const d = JSON.parse(ev.data);
@@ -1032,7 +1039,7 @@
         await refreshAll();
       } else if (act === "hunt-full") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/hunt`, { forceFullScan: true });
-        toast(`已启动「${rule.name}」单次全检比速`);
+        toast(`已启动「${rule.name}」单次并发比速`);
         await refreshAll();
       } else if (act === "cancel") {
         await apiPost(`api/rules/${encodeURIComponent(ruleId)}/cancel`, {});

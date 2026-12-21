@@ -278,12 +278,12 @@ test("daily cap stops scheduled hunt cleanly without overwriting prior lock", as
   }
 });
 
-function scanFixture(t, probe, count = 4) {
+function scanFixture(t, probe, count = 4, measureGreeting = async () => ({ ttftMs: null })) {
   const env = makeTempEnv();
   t.after(env.cleanup);
   const synced = [];
   const hunter = createHunter({
-    store: env.store, configDir: env.dir, bypassWaitMs: 0, detector: { probe },
+    store: env.store, configDir: env.dir, bypassWaitMs: 0, detector: { probe, measureGreeting },
     sync: { async syncAll(store, { changedRule }) { synced.push(changedRule.activeCandidateId); } },
   });
   const config = {
@@ -293,19 +293,25 @@ function scanFixture(t, probe, count = 4) {
   return { ...env, hunter, synced, config };
 }
 
-test("full scan: only qualified TTFT competes; one commit, no early exit, stable ties and scheduled re-ranking", async (t) => {
+test("parallel greetings rank qualified fingerprints; stable ties and scheduled re-ranking", async (t) => {
   let times = [2, null, 350, 60, 60, 1, 0];
   const calls = [];
+  const greetings = [];
   const { hunter, store, synced, config } = scanFixture(t, async (target, opts) => {
     const i = Number(target.route.match(/relay-(\d+)/)[1]) - 1;
     calls.push([i, opts.effort, store.getRule("pool").activeCandidateId]);
     if (i === 5) throw new Error("upstream unavailable");
-    return { analysis: makeAnalysis([0.79, 0.99, 0.97, 0.80, 0.95][i]), latencyMs: i * 1000, ttftMs: times[i] };
-  }, 7);
+    return { analysis: makeAnalysis([0.79, 0.99, 0.97, 0.80, 0.95][i]), latencyMs: i * 1000, ttftMs: 5 };
+  }, 7, async (target, opts) => {
+    const i = Number(target.route.match(/relay-(\d+)/)[1]) - 1;
+    greetings.push([i, opts.effort]);
+    return { ttftMs: times[i] };
+  });
   config.candidates[6].enabled = false;
   await store.upsertRule(config);
   const run = await hunter.huntRule("pool");
-  assert.deepEqual(calls, Array.from({ length: 6 }, (_, i) => [i, "high", null]));
+  assert.deepEqual(greetings, Array.from({ length: 6 }, (_, i) => [i, "high"]));
+  assert.deepEqual(calls, [5, 0, 3, 4, 2, 1].map((i) => [i, "high", null]));
   assert.equal(run.switchedTo, "relay-4/gpt-6.3a");
   assert.equal(run.results[5].status, "error");
   assert.equal(run.results[3].ttftMs, 60);
@@ -320,7 +326,7 @@ test("full scan: only qualified TTFT competes; one commit, no early exit, stable
   calls.length = 0;
   times = [1, 0, 10, 42, 50];
   await hunter.huntRule("pool", { reason: "scheduled", ignoreCooldown: false });
-  assert.deepEqual(calls, Array.from({ length: 6 }, (_, i) => [i, "high", "cand_4"]));
+  assert.deepEqual(calls, [1, 0, 2, 3, 4, 5].map((i) => [i, "high", "cand_4"]));
   assert.deepEqual(synced, ["cand_4", "cand_2"]);
 });
 
@@ -345,8 +351,8 @@ for (const stop of ["cap", "cancel", "edit"]) {
         if (stop === "cancel") hunter.cancel("pool");
         if (stop === "edit") await store.upsertRule({ id: "pool", effort: "low" });
       }
-      return { analysis: makeAnalysis(0.95), ttftMs: first ? (phase === 1 ? 100 : 1) : 80 };
-    }, 2);
+      return { analysis: makeAnalysis(0.95) };
+    }, 2, async (target) => ({ ttftMs: target.route.startsWith("relay-1/") ? (phase === 1 ? 100 : 1) : 80 }));
     await store.upsertRule(config);
     await hunter.huntRule("pool");
     phase = 2;
@@ -361,3 +367,33 @@ for (const stop of ["cap", "cancel", "edit"]) {
     assert.equal(store.getRule("pool").status, "locked");
   });
 }
+
+test("ten models start together in each phase, faster uncertain result blocks premature lock, slower streams cancelled", { timeout: 3000 }, async (t) => {
+  const hello = Promise.withResolvers();
+  const fingerprints = Promise.withResolvers();
+  let greetings = 0, started = 0, aborted = 0;
+  const { hunter, store, synced, config } = scanFixture(t, async (target, { signal }) => {
+    const position = ++started;
+    if (position === 10) fingerprints.resolve();
+    await fingerprints.promise;
+    if (position === 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      return { analysis: makeAnalysis(0.77) };
+    }
+    if (position === 2) return { analysis: makeAnalysis(0.82) };
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    aborted++;
+    return { error: "aborted" };
+  }, 10, async () => {
+    const index = ++greetings;
+    if (index === 10) hello.resolve();
+    await hello.promise;
+    return { ttftMs: 200 - index };
+  });
+  await store.upsertRule(config);
+  const run = await hunter.huntRule("pool");
+  assert.deepEqual([run.greetingsUsed, run.probesUsed, aborted], [10, 10, 8]);
+  assert.deepEqual(synced, ["cand_9"]);
+  assert.equal(run.results.filter((r) => r.status === "speed_only").length, 8);
+  assert.equal(run.cancelled, false);
+});

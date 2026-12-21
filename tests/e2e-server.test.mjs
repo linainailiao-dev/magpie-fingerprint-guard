@@ -209,12 +209,15 @@ test("end-to-end: Magpie model selection + auto-create group + single-lock updat
     return "ok";
   };
 
-  // p3 and p4 qualify. p4 has faster TTFT, but is not probed in first-match mode.
+  // p3 and p4 qualify. p4 has faster greeting TTFT, but slower fingerprint samples.
   const detector = {
+    async measureGreeting(target) {
+      return { ttftMs: target.route === "p4/gpt-6.3a" ? 60 : 110 };
+    },
     async probe(target) {
       const ok = ["p3/gpt-6.3a", "p4/gpt-6.3a"].includes(target.route);
       return {
-        ttftMs: target.route === "p4/gpt-6.3a" ? 60 : 110,
+        ttftMs: target.route === "p4/gpt-6.3a" ? 400 : 20,
         samples: [],
         latencyMs: 30,
         error: null,
@@ -327,6 +330,7 @@ test("end-to-end: Magpie model selection + auto-create group + single-lock updat
     const before = cliCalls.length;
     const race = await post("hunt", { wait: true });
     assert.equal(race.effort, "medium");
+    assert.equal(race.greetingsUsed, 4);
     assert.equal(race.probesUsed, 4);
     assert.equal(race.switchedTo, "p4/gpt-6.3a");
     assert.equal(cliCalls.length, before + 1);
