@@ -1,30 +1,27 @@
 # Magpie 模型指纹优选插件 (`magpie-fingerprint-guard`)
 
-自动检测 Magpie 供应商的模型指纹，**按顺序逐个探测候选模型**：一旦某个候选与目标模型的指纹匹配度达到阈值（默认 **80%**），**立即停止后续探测并自动锁定切换**；否则自动检测下一个候选，直到找到达标模型。
+直接从 **Magpie 已有模型列表**中勾选多个候选模型（例如 10 个 `gpt-6.3a`），按优先级顺序检测模型指纹：
+- **命中阈值立即单锁定**：一旦某个候选模型匹配度达到阈值（默认 **80%**），立即停止后续探测并**单个锁定**该模型。
+- **分组自动创建与更新**：自动在 Magpie 中创建/更新对应路由分组（如 `group/fp-gpt-6-3a`），分组只写入当前单锁定的达标模型，直接出现在 Magpie 模型选择器与 `/v1/models` 中；你在 Claude Code / Codex / OpenCode / Cursor 等客户端里只需固定选这一个分组模型。
+- **可设定定时质量检测周期**：支持为每个优选池独立设定多久检测一次模型质量（如每 15 分钟、30 分钟、1 小时、6 小时、每天或自定义分钟）；复检先测当前锁定模型省额度，一旦掉出阈值或报错，自动继续测下一个达标模型并无缝更新分组。
 
-> 适用场景：例如你在 Magpie 里接了 10 个 `gpt-6.3a` 渠道/中转站/账号，担心部分渠道“偷梁换柱”或降智。把它们放入同一个优选池，插件会从第 1 个开始顺序校验指纹，第一个达到 ≥80% 的立刻投入使用，既保证真实性又避免浪费其余 9 个渠道的检测额度。
+## 核心工作流
 
-## 架构设计
-
-单个零运行时依赖的 Magpie 双模插件包（内置 MIT 协议的 `lmfpd-sdk@0.4.0`）：
-
-1. **后台检测与管理页（`index.mjs` + `page/` + `ui/` + `lib/`）**
-   - 运行在 Magpie 的 Bun 宿主进程（也可通过 `node serve.mjs` 独立运行），默认监听 `127.0.0.1:3498`。
-   - 调用 `lmfpd-sdk@0.4.0` 发送 3 份数字分布挑战（支持 `responses`、`chat_completions`、`messages`、`gemini` 四种协议），按参考库校准概率（`reference_calibrated`）诚实判定是否达到阈值。
-   - **API 密钥隔离**：Magpie 供应商密钥仅在内存解析、绝不落盘；手动添加的自定义端点密钥保存在独立 `secrets.json`（`0600`），绝不进入 `state.json`、日志或 API 响应。
-2. **网关实时切换中间件（`guard.middleware.js`）**
-   - 纯 JS 运行在 Magpie 网关 `moejs` 沙箱内（无 `node:*`、无网络、无定时器依赖）。
-   - 后台服务通过原子更新 `guard.middleware.js` 内的状态块（`/*__GUARD_STATE_BEGIN__*/ ... /*__GUARD_STATE_END__*/`），触发 Magpie `stamp()` 在 **1 秒内热重载**，无需重启 Bun 宿主。
-   - 支持：
-     - `onRequest`：将触发模型（如 `group/gpt-6.3a`、`gpt-6.3a`）秒切到已锁定的达标候选；严格模式下全部未达标时返回 `503`。
-     - `onAccount`：自动跳过指纹未达标 / 失败的订阅账号。
-     - `onEvent` / `onResponse`：可选还原客户端请求的模型名（兼容 Chat、Responses、Anthropic、Gemini）。
-     - `strategies["fingerprint-hunt"]`：可供 Magpie 路由分组选用的自定义路由策略（`fingerprint-guard/fingerprint-hunt`），优先已达标席位、后置未达标席位。
-   - **可选 CLI 同步**：开启后还会安全调用 `magpie group set <groupId> models=...`（`execFile` 参数数组）同步路由分组成员顺序。
+1. **直接选模型，而非重配供应商**
+   - 自动读取 Magpie 的 `/v1/models`、`providers.json`、`plugin-providers.json` 与订阅账号，支持搜索、按来源筛选与一键全选。
+   - 自动发现 Magpie 中的同名多渠道模型（如 10 个 `gpt-6.3a`），支持首页一键建池。
+2. **单模型纯净锁定 + 分组自动创建/更新**
+   - 每个优选池绑定一个对外分组 ID（如 `fp-gpt-6-3a` → `group/fp-gpt-6-3a`）。
+   - 若分组尚不存在，自动执行 `magpie group add <id> models=<模型> routing=order` 创建；已存在则执行 `magpie group set <id> models=<模型>` 更新。
+   - 默认采用 `single_lock` 单锁定模式：分组中仅保留当前达标的那 1 个模型，避免 Magpie 误故障转移到未验证或假冒渠道。
+   - 同时原子更新 `guard.middleware.js`（1 秒内热重载），支持响应模型名还原、严格 503 拒绝兜底，以及可选的“透明接管已选原模型”。
+3. **分池独立定时质检**
+   - 每个优选池可独立设置质检周期（`跟随全局` / `仅手动` / `15m` / `30m` / `1h` / `3h` / `6h` / `12h` / `24h` / `自定义分钟`）。
+   - 默认开启「先复检当前锁定模型」：锁定模型仍 ≥80% 时仅探测 1 次，极大节省额度；一旦不达标立即顺位接力并自动更新分组。
 
 ## 安装与使用
 
-### 方式 1：安装到 Magpie（推荐）
+### 安装到 Magpie（推荐）
 
 要求 Magpie `>= 0.1.1340`：
 
@@ -36,12 +33,12 @@ magpie plugin add github:linainailiao-dev/magpie-fingerprint-guard
 magpie plugin add <本地插件目录>
 ```
 
-安装后在 Magpie 左侧栏点击 **指纹优选**（或在任意供应商菜单里点击 **指纹优选检测**）打开管理界面。
+安装后在 Magpie 左侧栏点击 **指纹优选** 打开管理页。
 
 > 若 `3498` 端口已被占用，可通过插件选项修改：
 > `magpie plugin options magpie-fingerprint-guard '{"port": 3499}'`
 
-### 方式 2：独立运行调试 / 无 GUI 部署
+### 独立运行调试
 
 ```sh
 npm start
@@ -49,23 +46,13 @@ npm start
 FPGUARD_PORT=3498 node serve.mjs
 ```
 
-启动后在终端打印的 `http://127.0.0.1:3498` 地址打开即可使用。
+## 快速上手（以 10 个 `gpt-6.3a` 模型为例）
 
-## 快速上手（以 10 个 `gpt-6.3a` 渠道为例）
-
-1. 点击右上角 **导入路由分组**（直接把 Magpie 已有分组的 10 个成员导入）或 **新建优选池**。
-2. 设置：
-   - **期望指纹模型**：从参考库下拉选择或手动填写（如 `gpt-6.3a`）
-   - **匹配度阈值**：默认 `80%`
-   - **触发重写模型**：例如 `group/gpt-6.3a, gpt-6.3a`
-   - **兜底策略**：
-     - `保留原路由`（默认 fail-open 并告警）
-     - `降级选用得分最高的候选`
-     - `严格拒绝请求（返回 503）`
-3. 保存后点击 **立即检测切换**：
-   - 插件从 `#1` 开始顺序探活；若 `#1` 失败或匹配度 `< 80%`，自动检测 `#2`、`#3`…
-   - 一旦 `#5` 达到 `≥ 80%`，立刻停止探测 `#6`~`#10`，锁定并同步切换 `guard.middleware.js`（以及可选的 Magpie 路由分组）。
-4. **省额度复检**：定时巡检默认开启 **先复检已锁定模型**——如果当前 `#5` 仍然 `≥ 80%`，只测 `#5` 这 1 个，不会浪费其余 9 个的额度；只有 `#5` 掉出阈值或报错时，才会自动接力探测下一个候选。
+1. 打开 **指纹优选** 页面：如果 Magpie 里已有多个 `gpt-6.3a`，顶部会自动提示「发现同名多渠道模型」，点 **一键建池**（或点右上角 **新建模型优选** 搜索勾选 10 个模型）。
+2. 确认 **对外提供分组 ID**（如 `fp-gpt-6-3a`）、**匹配度阈值**（默认 `80%`）和 **定时质量检测间隔**（如 `每 30 分钟`）。
+3. 点击 **保存并同步分组**（默认保存后立即检测）：
+   - 插件从 `#1` 开始顺序探测，一旦 `#5` 达到 `≥ 80%`，立刻停止探测 `#6`~`#10`，单锁定 `#5` 并自动创建/更新 Magpie 分组 `group/fp-gpt-6-3a`。
+4. 在你的客户端或 Magpie 中直接选择 **`group/fp-gpt-6-3a`** 使用。之后每隔设定的质检周期自动复检质量，失效时无缝切换到下一个达标模型。
 
 ## 目录结构
 
@@ -76,15 +63,15 @@ FPGUARD_PORT=3498 node serve.mjs
 ├── guard.middleware.js     # moejs 网关实时切换中间件（内含热同步状态块）
 ├── lib/
 │   ├── store.mjs           # 原子 JSON 存储（state.json + 独立 secrets.json）
-│   ├── providers.mjs       # Magpie 供应商/账号/分组读取与凭据解析
+│   ├── providers.mjs       # Magpie 模型/账号/分组发现、同名模型自动聚合与凭据解析
 │   ├── detector.mjs        # vendored lmfpd-sdk@0.4.0 四协议流式探针封装
 │   ├── matcher.mjs         # 指纹阈值与诚实概率判定（精确/别名/家族）
-│   ├── hunter.mjs          # 顺序猎捕与锁定引擎（命中即停 + 复检省额度）
-│   ├── sync.mjs            # guard.middleware.js 热同步 + 可选 CLI 分组同步
-│   ├── scheduler.mjs       # 后台定时巡检调度（间隔、抖动、活跃时段、日上限）
+│   ├── hunter.mjs          # 顺序猎捕与单锁定引擎（命中即停 + 复检省额度）
+│   ├── sync.mjs            # 自动创建/更新 Magpie 分组（single_lock）+ 中间件热同步
+│   ├── scheduler.mjs       # 分池独立定时质检调度（周期、抖动、活跃时段、日上限）
 │   └── server.mjs          # 127.0.0.1 HTTP + SSE 服务（Host/Origin/口令校验）
 ├── page/                   # Magpie 侧边栏沙盒页面带路页（_magpie/bridge.js）
-├── ui/                     # 零构建中文管理界面（浅色/深色主题）
+├── ui/                     # 零构建中文管理界面（模型选择器 + 分组发布视图）
 ├── vendor/lmfpd-sdk/       # 内置 MIT 协议 lmfpd-sdk@0.4.0（零外部依赖）
 └── tests/                  # 单元与端到端测试（node --test）
 ```
@@ -92,9 +79,8 @@ FPGUARD_PORT=3498 node serve.mjs
 ## 关于匹配度与参考库的说明
 
 - 匹配度百分比来自 `lmfpd-sdk` 参考库（`lmfpd-data`）在 **3 份完整数字采样** 下计算的闭集校准概率（`probability_status === "reference_calibrated"`）。
-- 如果某次探测样本不足（如截断/报错）或目标模型不在当前参考库内，界面与判定逻辑会诚实标记为 **未取得校准概率 / 未命中**，不会伪造百分比。
-- 指纹检测结果用于辅助识别疑似模型替换或降级，不等同于供应商侧身份证明；每轮探测会向目标供应商发送少量数字采样请求，请注意合理配置巡检间隔和每日上限。
-- 首次运行会自动下载约 7.5 MB 的 `lmfpd-data` 参考库并缓存至插件数据目录（内置 `https://lm.ikale.io/data/` 与 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/` 镜像，可在系统设置中覆盖）。
+- 样本不足（截断/报错）或目标模型不在参考库内时，界面与判定逻辑会诚实判为未达标，不会伪造百分比。
+- 首次运行会自动下载约 7.5 MB 的 `lmfpd-data` 参考库并缓存至插件数据目录（内置 `https://lm.ikale.io/data/` 与 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/` 镜像）。
 
 ## 运行测试
 

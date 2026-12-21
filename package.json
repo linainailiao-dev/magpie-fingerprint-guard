@@ -1,7 +1,7 @@
 {
   "name": "magpie-fingerprint-guard",
-  "version": "0.1.0",
-  "description": "Magpie 模型指纹自动检测与顺序优选切换插件：逐个检测候选供应商指纹，一旦匹配度达到阈值（默认 80%）立即锁定切换，否则继续检测下一个。",
+  "version": "0.2.0",
+  "description": "Magpie 模型指纹优选插件：直接从 Magpie 模型列表勾选候选，逐个检测指纹，达标单锁定并自动创建/更新分组供客户端直接使用，支持按池设定定时质量检测间隔。",
   "type": "module",
   "main": "./index.mjs",
   "files": [
@@ -47,8 +47,8 @@
   "magpie": {
     "name": "模型指纹优选",
     "summary": {
-      "en": "Sequentially fingerprint candidate models and automatically lock onto the first provider meeting your match threshold (default 80%).",
-      "zh": "逐个检测候选供应商的模型指纹，命中阈值（默认 80%）立即锁定切换，否则自动测下一个。"
+      "en": "Pick candidate models directly from Magpie, lock onto the first model meeting your fingerprint threshold (default 80%), auto-create/update a Magpie group, and schedule quality re-checks.",
+      "zh": "直接从 Magpie 选模型，命中指纹阈值（默认 80%）即单锁定并自动创建/更新分组，支持定时质量复检。"
     },
     "middleware": "./guard.middleware.js",
     "page": {

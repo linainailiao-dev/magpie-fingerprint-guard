@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import os from "node:os";
 import { join } from "node:path";
@@ -174,6 +174,145 @@ test("end-to-end: HTTP API + mock 10-provider gpt-6.3a SSE pool -> hunts sequent
   } finally {
     await svc.close();
     await new Promise((r) => mockUpstream.close(() => r()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("end-to-end: Magpie model selection + auto-create group + single-lock update after hunt", async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), "fpguard-e2e-grp-"));
+  const configDir = join(dir, "magpie");
+  mkdirSync(configDir, { recursive: true });
+  const dataDir = join(dir, "data");
+  const mwPath = join(dir, "guard.middleware.js");
+  copyFileSync(SRC_MW, mwPath);
+
+  const cliCalls = [];
+  const createdGroups = new Set();
+  const execImpl = async (cmd, args) => {
+    cliCalls.push([cmd, args]);
+    if (args[1] === "add") {
+      createdGroups.add(args[2]);
+      writeFileSync(
+        join(configDir, "providers.json"),
+        JSON.stringify({
+          providers: [],
+          groups: [...createdGroups].map((id) => ({ id, members: [args[3].replace(/^models=/, "")] })),
+        }),
+        "utf8",
+      );
+      return "created";
+    }
+    if (args[1] === "set") {
+      if (!createdGroups.has(args[2])) throw new Error(`group not found: ${args[2]}`);
+      return "updated";
+    }
+    return "ok";
+  };
+
+  // Fake detector: only p3 passes >= 80%
+  const detector = {
+    async probe(target) {
+      const ok = target.route === "p3/gpt-6.3a";
+      return {
+        samples: [],
+        latencyMs: 30,
+        error: null,
+        analysis: {
+          decision: "scored",
+          prediction: ok ? "gpt-6.3a" : "other",
+          prediction_name: ok ? "GPT-6.3a" : "Other",
+          family_prediction: ok ? "gpt" : "other",
+          family_prediction_name: ok ? "GPT" : "Other",
+          results: ok
+            ? [{ model: "gpt-6.3a", display_name: "GPT-6.3a", family: "gpt", family_name: "GPT", score: 0.95, probability: 0.92 }]
+            : [
+                { model: "other", display_name: "Other", family: "other", family_name: "Other", score: 0.9, probability: 0.85 },
+                { model: "gpt-6.3a", display_name: "GPT-6.3a", family: "gpt", family_name: "GPT", score: 0.2, probability: 0.15 },
+              ],
+          ranking_score: 0.95,
+          probability: ok ? 0.92 : 0.85,
+          probability_status: "reference_calibrated",
+          probability_scope: "closed_set",
+          used_outputs: 3,
+          sequence: { model_like: true },
+          evidence: { insufficient: false, reason: "" },
+        },
+      };
+    },
+    async getCatalog() {
+      return { models: [] };
+    },
+  };
+
+  const svc = await startService({
+    port: 0,
+    configDir,
+    dataDir,
+    middlewarePath: mwPath,
+    detector,
+    execImpl,
+    bypassWaitMs: 0,
+    startScheduler: false,
+  });
+
+  try {
+    // Prepare empty providers.json (group fp-gpt-6-3a does NOT exist yet)
+    writeFileSync(join(configDir, "providers.json"), JSON.stringify({ providers: [], groups: [] }), "utf8");
+
+    const createRes = await fetch(`${svc.url}/api/rules`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-fpguard-key": svc.token },
+      body: JSON.stringify({
+        name: "GPT-6.3a 优选",
+        expectedModel: "gpt-6.3a",
+        syncGroupId: "fp-gpt-6-3a",
+        groupSyncMode: "single_lock",
+        checkIntervalMinutes: 45,
+        threshold: 0.8,
+        candidates: [
+          { id: "c1", label: "p1 · gpt-6.3a", source: "magpie", providerId: "p1", model: "gpt-6.3a", enabled: true },
+          { id: "c2", label: "p2 · gpt-6.3a", source: "magpie", providerId: "p2", model: "gpt-6.3a", enabled: true },
+          { id: "c3", label: "p3 · gpt-6.3a", source: "magpie", providerId: "p3", model: "gpt-6.3a", enabled: true },
+          { id: "c4", label: "p4 · gpt-6.3a", source: "magpie", providerId: "p4", model: "gpt-6.3a", enabled: true },
+        ],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.rule.checkIntervalMinutes, 45);
+    assert.equal(created.sync.cli.ok, true);
+    assert.equal(created.sync.cli.action, "created");
+    assert.deepEqual(cliCalls[0], [
+      "magpie",
+      ["group", "add", "fp-gpt-6-3a", "models=p1/gpt-6.3a", "routing=order"],
+    ]);
+
+    // Hunt -> hits p3 (>=80%), stops before p4, updates Magpie group to ONLY p3/gpt-6.3a!
+    const huntRes = await fetch(`${svc.url}/api/rules/${created.rule.id}/hunt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-fpguard-key": svc.token },
+      body: JSON.stringify({ wait: true }),
+    });
+    assert.equal(huntRes.status, 200);
+    const hunt = await huntRes.json();
+    assert.equal(hunt.status, "locked");
+    assert.equal(hunt.probesUsed, 3);
+    assert.equal(hunt.switchedTo, "p3/gpt-6.3a");
+
+    // Verify group was updated with single locked winner p3/gpt-6.3a
+    assert.deepEqual(cliCalls[1], [
+      "magpie",
+      ["group", "set", "fp-gpt-6-3a", "models=p3/gpt-6.3a"],
+    ]);
+
+    const stateRes = await fetch(`${svc.url}/api/state`, { headers: { "x-fpguard-key": svc.token } });
+    const state = await stateRes.json();
+    assert.equal(state.rules[0].lastGroupSync.ok, true);
+    assert.equal(state.rules[0].lastGroupSync.singleLocked, true);
+    assert.deepEqual(state.rules[0].lastGroupSync.members, ["p3/gpt-6.3a"]);
+    assert.ok(state.scheduler.nextByRule[created.rule.id]);
+  } finally {
+    await svc.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -19,48 +19,51 @@
         </div>
         <div>
           <h1>模型指纹优选</h1>
-          <p class="subtitle">逐个检测候选供应商指纹 · 命中阈值立即锁定切换</p>
+          <p class="subtitle">从 Magpie 模型列表直接选模型 · 命中阈值单锁定 · 自动创建/更新分组并定时质检</p>
         </div>
       </div>
 
       <div class="topbar-right">
         <span id="gw-pill" class="pill pill-muted">网关检测中…</span>
         <span id="quota-pill" class="pill pill-muted">今日 0/60</span>
+        <button id="btn-refresh-models" class="btn btn-ghost btn-sm" type="button" title="重新读取 Magpie 模型与分组">刷新模型</button>
         <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" title="切换浅色/深色">主题</button>
-        <button id="btn-import-group" class="btn btn-secondary btn-sm" type="button">导入路由分组</button>
-        <button id="btn-new-rule" class="btn btn-primary btn-sm" type="button">新建优选池</button>
+        <button id="btn-import-group" class="btn btn-secondary btn-sm" type="button">导入已有分组</button>
+        <button id="btn-new-rule" class="btn btn-primary btn-sm" type="button">新建模型优选</button>
       </div>
     </header>
 
     <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="rules" type="button" role="tab" aria-selected="true">优选池</button>
+      <button class="tab active" data-tab="rules" type="button" role="tab" aria-selected="true">优选模型池</button>
       <button class="tab" data-tab="history" type="button" role="tab" aria-selected="false">检测历史</button>
-      <button class="tab" data-tab="settings" type="button" role="tab" aria-selected="false">系统设置</button>
+      <button class="tab" data-tab="settings" type="button" role="tab" aria-selected="false">全局设置</button>
     </nav>
 
     <main class="main">
       <div id="toast-bar" class="toast" hidden></div>
 
-      <!-- 优选池视图 -->
+      <!-- 优选模型池视图 -->
       <section id="tab-rules" class="panel">
         <div class="kpi-row">
           <div class="kpi">
-            <span class="kpi-label">启用规则</span>
+            <span class="kpi-label">启用优选池</span>
             <strong id="kpi-rules">0</strong>
           </div>
           <div class="kpi">
-            <span class="kpi-label">已锁定达标</span>
+            <span class="kpi-label">已单锁定达标</span>
             <strong id="kpi-locked" class="text-ok">0</strong>
           </div>
           <div class="kpi">
-            <span class="kpi-label">今日探测次数</span>
-            <strong id="kpi-probes">0</strong>
+            <span class="kpi-label">Magpie 可选模型</span>
+            <strong id="kpi-models">0</strong>
           </div>
           <div class="kpi">
-            <span class="kpi-label">中间件同步</span>
-            <strong id="kpi-sync">—</strong>
+            <span class="kpi-label">今日探测 / 同步</span>
+            <strong id="kpi-probes">0</strong>
           </div>
         </div>
+
+        <div id="suggested-pools" class="suggested-strip" hidden></div>
 
         <div id="rules-list" class="rules-list"></div>
       </section>
@@ -68,27 +71,31 @@
       <!-- 检测历史视图 -->
       <section id="tab-history" class="panel" hidden>
         <div class="section-head">
-          <h2>检测与切换记录</h2>
+          <h2>质量检测与分组切换记录</h2>
           <button id="btn-refresh-history" class="btn btn-secondary btn-sm" type="button">刷新</button>
         </div>
         <div id="history-list" class="history-list"></div>
       </section>
 
-      <!-- 系统设置视图 -->
+      <!-- 全局设置视图 -->
       <section id="tab-settings" class="panel" hidden>
         <form id="settings-form" class="card settings-card">
           <div class="section-head">
-            <h2>全局巡检与同步设置</h2>
+            <h2>全局质检与分组同步设置</h2>
             <div class="btn-group">
-              <button id="btn-force-sync" class="btn btn-secondary btn-sm" type="button">立即同步中间件</button>
+              <button id="btn-force-sync" class="btn btn-secondary btn-sm" type="button">立即同步分组与中间件</button>
               <button class="btn btn-primary btn-sm" type="submit">保存设置</button>
             </div>
           </div>
 
           <div class="form-grid">
             <label class="field">
-              <span>默认匹配阈值（%）</span>
+              <span>默认匹配度阈值（%）</span>
               <input id="set-threshold" type="number" min="10" max="100" step="1" value="80">
+            </label>
+            <label class="field">
+              <span>默认定时质检间隔（分钟，池可单独覆盖）</span>
+              <input id="set-interval" type="number" min="1" max="10080" value="30">
             </label>
             <label class="field">
               <span>每轮采样数（1-3，校准概率需 3）</span>
@@ -99,25 +106,21 @@
               <input id="set-timeout" type="number" min="5" max="600" value="120">
             </label>
             <label class="field">
-              <span>巡检间隔（分钟）</span>
-              <input id="set-interval" type="number" min="1" max="1440" value="30">
-            </label>
-            <label class="field">
-              <span>随机抖动（分钟）</span>
+              <span>随机抖动上限（分钟）</span>
               <input id="set-jitter" type="number" min="0" max="120" value="3">
             </label>
             <label class="field">
-              <span>每日探测上限（候选次）</span>
+              <span>每日定时探测上限（候选次）</span>
               <input id="set-daily-cap" type="number" min="1" max="10000" value="60">
             </label>
           </div>
 
           <div class="switch-list">
-            <label class="check"><input id="set-scheduler" type="checkbox"> <span>启用后台定时巡检</span></label>
-            <label class="check"><input id="set-sync-mw" type="checkbox"> <span>自动写入 guard.middleware.js（Magpie 1 秒内热重载切换）</span></label>
-            <label class="check"><input id="set-sync-cli" type="checkbox"> <span>同时调用 <code>magpie group set</code> 同步路由分组成员顺序</span></label>
+            <label class="check"><input id="set-scheduler" type="checkbox"> <span>启用后台定时模型质量检测（总开关）</span></label>
+            <label class="check"><input id="set-sync-cli" type="checkbox"> <span>自动创建并更新 Magpie 分组（<code>magpie group add/set</code>，供客户端直接选 <code>group/&lt;分组名&gt;</code>）</span></label>
+            <label class="check"><input id="set-sync-mw" type="checkbox"> <span>同步写入 <code>guard.middleware.js</code>（1 秒内热重载、响应还原模型名、503 兜底）</span></label>
             <label class="check"><input id="set-strict" type="checkbox"> <span>严格采样模式（要求 3 份完整且无截断回复）</span></label>
-            <label class="check"><input id="set-active-hours" type="checkbox"> <span>仅在活跃时段执行定时巡检</span></label>
+            <label class="check"><input id="set-active-hours" type="checkbox"> <span>仅在活跃时段执行定时质检</span></label>
           </div>
 
           <div class="form-grid">
@@ -139,135 +142,216 @@
 
         <div class="card settings-card">
           <h3>当前中间件生效状态（只读预览）</h3>
-          <p class="muted">路由策略名：<code>fingerprint-guard/fingerprint-hunt</code>（可在 Magpie 路由分组中使用）</p>
+          <p class="muted">同步模式默认采用单模型纯净锁定；分组路由策略 <code>fingerprint-guard/fingerprint-hunt</code> 同样可用。</p>
           <pre id="mw-preview" class="code-box">{}</pre>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- 新建 / 编辑优选规则弹窗 -->
+  <!-- 新建 / 编辑模型优选池弹窗 -->
   <div id="rule-modal" class="modal" hidden>
     <div class="modal-backdrop" data-close="rule-modal"></div>
     <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="rule-modal-title">
       <div class="modal-head">
-        <h2 id="rule-modal-title">新建优选池</h2>
+        <h2 id="rule-modal-title">新建模型优选</h2>
         <button class="btn btn-ghost btn-sm" type="button" data-close="rule-modal">✕</button>
       </div>
       <form id="rule-form" class="modal-body">
         <input id="rf-id" type="hidden">
+
         <div class="form-grid">
           <label class="field">
-            <span>规则名称</span>
-            <input id="rf-name" type="text" required placeholder="例如：GPT-6.3a 优选池">
+            <span>对外提供分组 ID（不存在将自动创建）</span>
+            <input id="rf-sync-group" type="text" list="existing-groups-list" placeholder="如 fp-gpt-6-3a">
+            <datalist id="existing-groups-list"></datalist>
+            <small id="rf-group-preview" class="field-hint">在客户端中选择 <code>group/fp-model</code> 即可自动使用检测达标的单锁定模型</small>
           </label>
           <label class="field">
-            <span>期望指纹模型（可从参考库选或手动输入）</span>
+            <span>期望目标指纹模型</span>
             <input id="rf-expected" type="text" required list="catalog-list" placeholder="如 gpt-6.3a / claude-sonnet-4">
             <datalist id="catalog-list"></datalist>
+            <small class="field-hint">选择候选模型时会自动填充，可按参考库校准名微调</small>
           </label>
         </div>
 
         <div class="form-grid">
           <label class="field">
-            <span>匹配度阈值：<strong id="rf-threshold-label">80%</strong></span>
+            <span>指纹匹配度阈值：<strong id="rf-threshold-label">80%</strong></span>
             <input id="rf-threshold" type="range" min="50" max="99" step="1" value="80">
           </label>
           <label class="field">
-            <span>模型名匹配方式</span>
-            <select id="rf-match-mode">
-              <option value="alias">智能别名（忽略 - _ . 差异）</option>
-              <option value="exact">严格精确匹配</option>
-              <option value="family">同模型家族累加匹配</option>
-            </select>
-          </label>
-        </div>
-
-        <div class="form-grid">
-          <label class="field">
-            <span>触发重写模型（逗号分隔，如 group/gpt-6.3a, gpt-6.3a）</span>
-            <input id="rf-triggers" type="text" placeholder="group/gpt-6.3a, gpt-6.3a">
-          </label>
-          <label class="field">
-            <span>别名（逗号分隔，可选）</span>
-            <input id="rf-aliases" type="text" placeholder="gpt6.3a, gpt-6.3a-preview">
-          </label>
-        </div>
-
-        <div class="form-grid">
-          <label class="field">
-            <span>关联 Magpie 路由分组 ID（可选）</span>
-            <input id="rf-sync-group" type="text" placeholder="如 gpt-6.3a">
+            <span>定时质量检测间隔</span>
+            <div class="inline-field">
+              <select id="rf-interval-preset">
+                <option value="inherit">跟随全局默认</option>
+                <option value="0">仅手动检测</option>
+                <option value="15">每 15 分钟</option>
+                <option value="30">每 30 分钟</option>
+                <option value="60">每 1 小时</option>
+                <option value="180">每 3 小时</option>
+                <option value="360">每 6 小时</option>
+                <option value="720">每 12 小时</option>
+                <option value="1440">每天（24 小时）</option>
+                <option value="custom">自定义（分钟）</option>
+              </select>
+              <input id="rf-interval-custom" type="number" min="1" max="10080" value="30" placeholder="分钟" hidden>
+            </div>
           </label>
           <label class="field">
             <span>全部候选未达标时</span>
             <select id="rf-fallback">
-              <option value="keep_original">保留原路由（fail-open 并告警）</option>
-              <option value="best_candidate">降级选用得分最高的候选</option>
+              <option value="keep_original">保留原分组并告警</option>
+              <option value="best_candidate">降级单锁最高匹配度模型</option>
               <option value="reject">严格拒绝请求（返回 503）</option>
             </select>
           </label>
-          <label class="field">
-            <span>失败候选冷却（分钟）</span>
-            <input id="rf-cooldown" type="number" min="0" max="1440" value="10">
-          </label>
-          <label class="field">
-            <span>采样数（1-3）</span>
-            <input id="rf-samples" type="number" min="1" max="3" value="3">
-          </label>
         </div>
 
-        <div class="switch-row">
-          <label class="check"><input id="rf-enabled" type="checkbox" checked> <span>启用规则</span></label>
-          <label class="check"><input id="rf-rewrite" type="checkbox" checked> <span>网关自动切换到锁定模型</span></label>
-          <label class="check"><input id="rf-restore" type="checkbox" checked> <span>响应中还原客户端原模型名</span></label>
-          <label class="check"><input id="rf-recheck-first" type="checkbox" checked> <span>定时先复检已锁定模型（省额度）</span></label>
-          <label class="check"><input id="rf-auto-sched" type="checkbox" checked> <span>参与定时巡检</span></label>
+        <!-- 核心：Magpie 模型选择器 -->
+        <div class="picker-box">
+          <div class="section-head">
+            <h3>选择 Magpie 候选模型 <span id="mp-selected-badge" class="pill pill-accent">已选 0 个</span></h3>
+            <div class="btn-group">
+              <button id="mp-select-all" class="btn btn-secondary btn-xs" type="button">全选筛选结果</button>
+              <button id="mp-clear-filtered" class="btn btn-ghost btn-xs" type="button">取消筛选结果</button>
+              <button id="mp-refresh" class="btn btn-ghost btn-xs" type="button">刷新列表</button>
+            </div>
+          </div>
+
+          <div class="picker-toolbar">
+            <input id="mp-search" type="text" placeholder="搜索模型名或渠道，例如 gpt-6.3a、claude、deepseek…">
+            <select id="mp-provider">
+              <option value="">全部来源</option>
+            </select>
+          </div>
+
+          <div id="mp-list" class="model-picker-list"></div>
         </div>
 
+        <!-- 已选模型的顺序检测队列 -->
         <div class="cand-editor">
           <div class="section-head">
-            <h3>候选模型列表（按顺序检测，命中阈值即停）</h3>
-            <div class="btn-group">
-              <button id="btn-add-magpie-cand" class="btn btn-secondary btn-sm" type="button">+ 添加 Magpie 供应商</button>
-              <button id="btn-add-manual-cand" class="btn btn-secondary btn-sm" type="button">+ 添加自定义端点</button>
-            </div>
+            <h3>检测优先级顺序（逐个探测，命中阈值即停并单锁定）</h3>
+            <button id="btn-clear-cands" class="btn btn-ghost btn-xs" type="button">清空已选</button>
           </div>
           <div id="rf-candidates" class="cand-editor-list"></div>
         </div>
 
-        <div class="modal-foot">
-          <button class="btn btn-secondary" type="button" data-close="rule-modal">取消</button>
-          <button class="btn btn-primary" type="submit">保存优选池</button>
+        <!-- 折叠高级选项 -->
+        <details class="adv-box">
+          <summary>高级选项（名称、匹配方式、透明接管、采样参数、外部端点）</summary>
+          <div class="adv-body">
+            <div class="form-grid">
+              <label class="field">
+                <span>优选池显示名称（留空自动生成）</span>
+                <input id="rf-name" type="text" placeholder="如：gpt-6.3a 指纹优选">
+              </label>
+              <label class="field">
+                <span>模型名匹配方式</span>
+                <select id="rf-match-mode">
+                  <option value="alias">智能别名（忽略 - _ . 差异）</option>
+                  <option value="exact">严格精确匹配</option>
+                  <option value="family">同模型家族累加匹配</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>分组锁定策略</span>
+                <select id="rf-group-mode">
+                  <option value="single_lock">单模型纯净锁定（仅写入 1 个达标模型，推荐）</option>
+                  <option value="ordered_pool">全池排序（达标置顶，保留其余候选）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>模型别名（逗号分隔，可选）</span>
+                <input id="rf-aliases" type="text" placeholder="gpt6.3a, gpt-6.3a-preview">
+              </label>
+              <label class="field">
+                <span>额外触发重写模型（逗号分隔，可选）</span>
+                <input id="rf-triggers" type="text" placeholder="默认已自动绑定 group/<分组ID>">
+              </label>
+              <label class="field">
+                <span>失败候选冷却（分钟）</span>
+                <input id="rf-cooldown" type="number" min="0" max="1440" value="10">
+              </label>
+              <label class="field">
+                <span>每轮采样数（1-3）</span>
+                <input id="rf-samples" type="number" min="1" max="3" value="3">
+              </label>
+            </div>
+
+            <div class="switch-row">
+              <label class="check"><input id="rf-enabled" type="checkbox" checked> <span>启用本优选池</span></label>
+              <label class="check"><input id="rf-auto-create" type="checkbox" checked> <span>分组不存在时自动创建</span></label>
+              <label class="check"><input id="rf-takeover" type="checkbox"> <span>同时透明接管已选原模型名</span></label>
+              <label class="check"><input id="rf-rewrite" type="checkbox" checked> <span>启用网关中间件热切</span></label>
+              <label class="check"><input id="rf-restore" type="checkbox" checked> <span>响应中还原请求模型名</span></label>
+              <label class="check"><input id="rf-recheck-first" type="checkbox" checked> <span>定时质检先复检锁定模型（省额度）</span></label>
+            </div>
+
+            <div>
+              <button id="btn-add-manual-cand" class="btn btn-secondary btn-xs" type="button">+ 添加外部自定义端点（非 Magpie 模型）</button>
+            </div>
+          </div>
+        </details>
+
+        <div class="modal-foot modal-foot-split">
+          <label id="rf-hunt-now-wrap" class="check">
+            <input id="rf-hunt-now" type="checkbox" checked>
+            <span>保存后立即开始检测并单锁定</span>
+          </label>
+          <div class="btn-group">
+            <button class="btn btn-secondary" type="button" data-close="rule-modal">取消</button>
+            <button class="btn btn-primary" type="submit">保存并同步分组</button>
+          </div>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- 一键导入路由分组弹窗 -->
+  <!-- 导入 Magpie 已有路由分组弹窗 -->
   <div id="import-modal" class="modal" hidden>
     <div class="modal-backdrop" data-close="import-modal"></div>
     <div class="modal-dialog modal-sm" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
       <div class="modal-head">
-        <h2 id="import-modal-title">导入 Magpie 路由分组</h2>
+        <h2 id="import-modal-title">导入 Magpie 已有分组</h2>
         <button class="btn btn-ghost btn-sm" type="button" data-close="import-modal">✕</button>
       </div>
       <form id="import-form" class="modal-body">
         <label class="field">
-          <span>选择路由分组</span>
+          <span>选择现有分组（检测达标后将直接更新该分组为单锁定）</span>
           <select id="imp-group" required></select>
         </label>
         <label class="field">
-          <span>期望指纹模型</span>
+          <span>期望目标指纹模型</span>
           <input id="imp-expected" type="text" required list="catalog-list" placeholder="如 gpt-6.3a">
         </label>
-        <label class="field">
-          <span>匹配度阈值（%）</span>
-          <input id="imp-threshold" type="number" min="10" max="100" value="80">
+        <div class="form-grid">
+          <label class="field">
+            <span>匹配度阈值（%）</span>
+            <input id="imp-threshold" type="number" min="10" max="100" value="80">
+          </label>
+          <label class="field">
+            <span>定时质检间隔</span>
+            <select id="imp-interval">
+              <option value="">跟随全局默认</option>
+              <option value="0">仅手动检测</option>
+              <option value="15">每 15 分钟</option>
+              <option value="30">每 30 分钟</option>
+              <option value="60">每 1 小时</option>
+              <option value="180">每 3 小时</option>
+              <option value="360">每 6 小时</option>
+              <option value="1440">每天（24 小时）</option>
+            </select>
+          </label>
+        </div>
+        <label class="check">
+          <input id="imp-hunt-now" type="checkbox" checked>
+          <span>导入后立即开始检测并单锁定</span>
         </label>
         <div class="modal-foot">
           <button class="btn btn-secondary" type="button" data-close="import-modal">取消</button>
-          <button class="btn btn-primary" type="submit">导入并创建</button>
+          <button class="btn btn-primary" type="submit">导入并开始</button>
         </div>
       </form>
     </div>
