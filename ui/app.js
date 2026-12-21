@@ -762,6 +762,8 @@
     updateGroupPreview();
     renderModelPicker();
     renderDraftCandidates();
+    $("#rf-error").hidden = true;
+    $("#rf-error").textContent = "";
     $("#rule-modal").hidden = false;
   }
 
@@ -778,6 +780,8 @@
     $("#imp-threshold").value = String(Math.round((appState?.settings?.defaultThreshold ?? 0.8) * 100));
     $("#imp-interval").value = "";
     $("#imp-hunt-now").checked = true;
+    $("#imp-error").hidden = true;
+    $("#imp-error").textContent = "";
     $("#import-modal").hidden = false;
   }
 
@@ -1128,14 +1132,31 @@
     renderDraftCandidates();
   });
 
-  $("#rule-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
+  async function saveRule() {
+    const errEl = $("#rf-error");
+    const btn = $("#btn-save-rule");
+    const showErr = (msg) => {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+      toast(msg, "error");
+    };
+    errEl.hidden = true;
+
     if (draftCandidates.length === 0) {
-      toast("请至少勾选 1 个候选模型", "error");
+      showErr("请先在左侧至少勾选 1 个候选模型");
       return;
     }
+
     const id = $("#rf-id").value.trim();
-    const expectedModel = $("#rf-expected").value.trim();
+    const firstModel = draftCandidates[0]?.model || "";
+    const firstBare = firstModel.includes("/") ? firstModel.slice(firstModel.lastIndexOf("/") + 1) : firstModel;
+    const expectedModel = $("#rf-expected").value.trim() || firstBare;
+    if (!expectedModel) {
+      showErr("请填写期望目标指纹模型（例如 gpt-6.3a）");
+      return;
+    }
+    $("#rf-expected").value = expectedModel;
+
     const syncGroupId = $("#rf-sync-group").value.trim().replace(/^group\//i, "");
     const name = $("#rf-name").value.trim() || `${expectedModel || syncGroupId || "模型"} 优选`;
     const intervalCfg = readIntervalFromForm();
@@ -1165,6 +1186,9 @@
       huntNow: !id && $("#rf-hunt-now").checked,
     };
 
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "保存中…";
     try {
       if (id) {
         const res = await apiPost(`api/rules/${encodeURIComponent(id)}/update`, payload);
@@ -1180,8 +1204,15 @@
       $("#rule-modal").hidden = true;
       await refreshAll();
     } catch (err) {
-      toast(err.message, "error");
+      showErr(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
     }
+  }
+
+  $("#btn-save-rule").addEventListener("click", () => {
+    void saveRule();
   });
 
   $("#imp-group").addEventListener("change", () => {
@@ -1189,14 +1220,26 @@
     if (g?.members?.[0]?.model) $("#imp-expected").value = g.members[0].model;
   });
 
-  $("#import-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
+  async function saveImport() {
+    const errEl = $("#imp-error");
+    const btn = $("#btn-save-import");
+    errEl.hidden = true;
+    const groupId = $("#imp-group").value;
+    const expectedModel = $("#imp-expected").value.trim();
+    if (!groupId || !expectedModel) {
+      errEl.textContent = "请选择分组并填写期望目标指纹模型";
+      errEl.hidden = false;
+      return;
+    }
     const rawInt = $("#imp-interval").value;
     const checkIntervalMinutes = rawInt === "" ? null : Number(rawInt);
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "导入中…";
     try {
       await apiPost("api/rules/import-group", {
-        groupId: $("#imp-group").value,
-        expectedModel: $("#imp-expected").value.trim(),
+        groupId,
+        expectedModel,
         threshold: Number($("#imp-threshold").value) / 100,
         checkIntervalMinutes,
         huntNow: $("#imp-hunt-now").checked,
@@ -1205,12 +1248,21 @@
       toast("已导入分组并启用单锁定同步", "ok");
       await refreshAll();
     } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
       toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
     }
+  }
+
+  $("#btn-save-import").addEventListener("click", () => {
+    void saveImport();
   });
 
-  $("#settings-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
+  async function saveSettings() {
+    const btn = $("#btn-save-settings");
     const payload = {
       defaultThreshold: Number($("#set-threshold").value) / 100,
       sampleCount: Number($("#set-sample-count").value),
@@ -1229,13 +1281,23 @@
       },
       dataSource: $("#set-data-source").value.split(/\n+/).map((s) => s.trim()).filter(Boolean),
     };
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "保存中…";
     try {
       await apiPost("api/settings/update", payload);
       toast("设置已保存", "ok");
       await refreshAll();
     } catch (err) {
       toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
     }
+  }
+
+  $("#btn-save-settings").addEventListener("click", () => {
+    void saveSettings();
   });
 
   $("#btn-force-sync").addEventListener("click", async () => {

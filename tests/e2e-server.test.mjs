@@ -393,10 +393,13 @@ test("sandboxed opaque-origin (Origin: null) CORS, OPTIONS preflight, query ?key
     });
     assert.equal(dRes.status, 200);
 
-    // 4. UI app.js never hardcodes root-absolute /api/ paths or blocked window.confirm()
+    // 4. UI never uses root-absolute /api/, blocked window.confirm(), or sandbox-blocked <form>/type="submit"
     const appJs = readFileSync(fileURLToPath(new URL("../ui/app.js", import.meta.url)), "utf8");
+    const indexHtml = readFileSync(fileURLToPath(new URL("../ui/index.html", import.meta.url)), "utf8");
     assert.doesNotMatch(appJs, /["'`]\/api\//);
     assert.doesNotMatch(appJs, /\bconfirm\s*\(/);
+    assert.doesNotMatch(indexHtml, /<form\b/i);
+    assert.doesNotMatch(indexHtml, /type\s*=\s*["']submit["']/i);
   } finally {
     await svc.close();
     rmSync(dir, { recursive: true, force: true });

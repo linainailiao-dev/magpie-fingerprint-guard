@@ -249,23 +249,40 @@ code, pre, .mono {
   gap: 5px;
 }
 
-/* Toast */
+/* Toast（固定浮层，确保在弹窗之上也始终可见） */
 .toast {
-  margin-bottom: 12px;
-  padding: 9px 13px;
-  border-radius: var(--radius-sm);
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 9px 14px;
+  border-radius: 9px;
   font-size: 12.5px;
-  border: 1px solid var(--border);
+  font-weight: 500;
+  border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--fg);
+  box-shadow: var(--shadow-modal);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 .toast[hidden] { display: none; }
-.toast.is-ok { border-color: rgba(5, 150, 105, 0.25); background: var(--ok-soft); color: var(--ok); }
-.toast.is-error { border-color: rgba(220, 38, 38, 0.25); background: var(--bad-soft); color: var(--bad); }
+.toast.is-ok { border-color: rgba(5, 150, 105, 0.35); background: var(--surface); color: var(--ok); }
+.toast.is-error { border-color: rgba(220, 38, 38, 0.35); background: var(--surface); color: var(--bad); }
+
+.modal-err {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bad-soft);
+  border: 1px solid rgba(220, 38, 38, 0.22);
+  color: var(--bad);
+  font-size: 12px;
+}
+.modal-err[hidden] { display: none; }
 
 /* Suggested Pools Strip */
 .suggest-bar {

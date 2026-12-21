@@ -87,7 +87,7 @@
 
       <!-- 全局设置视图 -->
       <section id="tab-settings" class="view" hidden>
-        <form id="settings-form" class="surface settings-block">
+        <div id="settings-form" class="surface settings-block">
           <div class="surface-head">
             <div>
               <h2>质检与分组同步设置</h2>
@@ -95,7 +95,7 @@
             </div>
             <div class="btn-group">
               <button id="btn-force-sync" class="btn btn-secondary" type="button">立即同步全部</button>
-              <button class="btn btn-primary" type="submit">保存设置</button>
+              <button id="btn-save-settings" class="btn btn-primary" type="button">保存设置</button>
             </div>
           </div>
 
@@ -151,7 +151,7 @@
             <span>参考库数据源（每行一个，留空使用默认镜像）</span>
             <textarea id="set-data-source" rows="2" placeholder="https://lm.ikale.io/data/&#10;https://cdn.jsdmirror.com/npm/lmfpd-data@latest/"></textarea>
           </label>
-        </form>
+        </div>
 
         <details class="surface debug-block">
           <summary>查看当前中间件生效状态（JSON 预览）</summary>
@@ -173,10 +173,11 @@
         <button class="btn btn-ghost btn-icon" type="button" data-close="rule-modal" aria-label="关闭">✕</button>
       </div>
 
-      <form id="rule-form" class="modal-form">
+      <div id="rule-form" class="modal-form">
         <input id="rf-id" type="hidden">
 
         <div class="modal-scroll">
+          <div id="rf-error" class="modal-err" hidden></div>
           <!-- 核心 4 项配置 -->
           <div class="grid-4">
             <label class="field">
@@ -186,7 +187,7 @@
             </label>
             <label class="field">
               <span>期望指纹模型</span>
-              <input id="rf-expected" type="text" required list="catalog-list" placeholder="如 gpt-6.3a">
+              <input id="rf-expected" type="text" list="catalog-list" placeholder="如 gpt-6.3a">
               <datalist id="catalog-list"></datalist>
             </label>
             <label class="field">
@@ -316,10 +317,10 @@
           </label>
           <div class="btn-group">
             <button class="btn btn-secondary" type="button" data-close="rule-modal">取消</button>
-            <button class="btn btn-primary" type="submit">保存并同步分组</button>
+            <button id="btn-save-rule" class="btn btn-primary" type="button">保存并同步分组</button>
           </div>
         </div>
-      </form>
+      </div>
     </div>
   </div>
 
@@ -334,15 +335,16 @@
         </div>
         <button class="btn btn-ghost btn-icon" type="button" data-close="import-modal" aria-label="关闭">✕</button>
       </div>
-      <form id="import-form" class="modal-form">
+      <div id="import-form" class="modal-form">
         <div class="modal-scroll">
+          <div id="imp-error" class="modal-err" hidden></div>
           <label class="field">
             <span>选择分组</span>
-            <select id="imp-group" required></select>
+            <select id="imp-group"></select>
           </label>
           <label class="field">
             <span>期望目标指纹模型</span>
-            <input id="imp-expected" type="text" required list="catalog-list" placeholder="如 gpt-6.3a">
+            <input id="imp-expected" type="text" list="catalog-list" placeholder="如 gpt-6.3a">
           </label>
           <div class="grid-2">
             <label class="field">
@@ -372,10 +374,10 @@
           <span></span>
           <div class="btn-group">
             <button class="btn btn-secondary" type="button" data-close="import-modal">取消</button>
-            <button class="btn btn-primary" type="submit">导入并开始</button>
+            <button id="btn-save-import" class="btn btn-primary" type="button">导入并开始</button>
           </div>
         </div>
-      </form>
+      </div>
     </div>
   </div>
 
