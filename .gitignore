@@ -1,0 +1,10 @@
+node_modules/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+secrets.json
+state.json
+plugin-data/
+lmfpd-data.bin
+catalog.json

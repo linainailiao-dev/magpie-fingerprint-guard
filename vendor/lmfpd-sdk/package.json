@@ -1,0 +1,38 @@
+{
+  "name": "lmfpd-sdk",
+  "description": "Language model fingerprint detection: score saved replies or run a live detection round",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://lm.ikale.io",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ikaleio/dubias.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Ikaleio/dubias/issues"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/sdk/ts/src/index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "types",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22",
+    "bun": ">=1.4.4"
+  },
+  "keywords": [
+    "llm",
+    "fingerprint",
+    "model-detection",
+    "sdk"
+  ],
+  "version": "0.4.0",
+  "gitHead": "103600fbfaab6fc03487810d52a11ab918a3ee0b"
+}

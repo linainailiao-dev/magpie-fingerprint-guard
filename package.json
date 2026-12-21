@@ -1,0 +1,85 @@
+{
+  "name": "magpie-fingerprint-guard",
+  "version": "0.1.0",
+  "description": "Magpie 模型指纹自动检测与顺序优选切换插件：逐个检测候选供应商指纹，一旦匹配度达到阈值（默认 80%）立即锁定切换，否则继续检测下一个。",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "serve.mjs",
+    "guard.middleware.js",
+    "lib",
+    "page",
+    "ui",
+    "vendor",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md"
+  ],
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340",
+    "node": ">=22"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "magpie-middleware",
+    "llm",
+    "fingerprint",
+    "model-detection",
+    "auto-switch",
+    "lm-detector"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/linainailiao-dev/magpie-fingerprint-guard.git"
+  },
+  "homepage": "https://github.com/linainailiao-dev/magpie-fingerprint-guard#readme",
+  "bugs": {
+    "url": "https://github.com/linainailiao-dev/magpie-fingerprint-guard/issues"
+  },
+  "magpie": {
+    "name": "模型指纹优选",
+    "summary": {
+      "en": "Sequentially fingerprint candidate models and automatically lock onto the first provider meeting your match threshold (default 80%).",
+      "zh": "逐个检测候选供应商的模型指纹，命中阈值（默认 80%）立即锁定切换，否则自动测下一个。"
+    },
+    "middleware": "./guard.middleware.js",
+    "page": {
+      "title": "Fingerprint Guard",
+      "titles": {
+        "en": "Fingerprint Guard",
+        "zh": "指纹优选",
+        "zh-TW": "指紋優選"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3498,
+        "option": "port"
+      }
+    },
+    "actions": [
+      {
+        "id": "detect-guard",
+        "menu": "provider",
+        "title": "Fingerprint Guard",
+        "titles": {
+          "en": "Fingerprint Guard",
+          "zh": "指纹优选检测",
+          "zh-TW": "指紋優選檢測"
+        }
+      }
+    ],
+    "options": {
+      "port": 3498
+    },
+    "permissions": []
+  }
+}
