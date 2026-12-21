@@ -400,8 +400,23 @@ test("sandboxed opaque-origin (Origin: null) CORS, OPTIONS preflight, query ?key
     assert.doesNotMatch(appJs, /\bconfirm\s*\(/);
     assert.doesNotMatch(indexHtml, /<form\b/i);
     assert.doesNotMatch(indexHtml, /type\s*=\s*["']submit["']/i);
-  } finally {
+    // 5. Service token persists across restarts so open tabs never get 401 after plugin update
+    const token1 = svc.token;
     await svc.close();
+    const svc2 = await startService({
+      port: 0,
+      configDir,
+      dataDir,
+      middlewarePath: mwPath,
+      bypassWaitMs: 0,
+      startScheduler: false,
+    });
+    try {
+      assert.equal(svc2.token, token1);
+    } finally {
+      await svc2.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

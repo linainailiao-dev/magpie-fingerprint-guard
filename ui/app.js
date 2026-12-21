@@ -1,5 +1,5 @@
 (() => {
-  const token = document.querySelector('meta[name="fpguard-key"]')?.content || "";
+  let token = document.querySelector('meta[name="fpguard-key"]')?.content || "";
   const params = new URLSearchParams(location.search);
   const initialTheme = params.get("theme");
   const focusProvider = params.get("provider") || "";
@@ -126,13 +126,40 @@
     }
   }
 
-  async function apiGet(path) {
+  async function refreshTokenOnce() {
+    try {
+      const base = new URL(window.location.href);
+      if (!base.pathname.endsWith("/") && !/\.[^/]+$/.test(base.pathname)) {
+        base.pathname += "/";
+      }
+      base.searchParams.set("_rt", String(Date.now()));
+      const res = await fetch(base.href, { method: "GET", cache: "no-store" });
+      if (!res.ok) return false;
+      const html = await res.text();
+      const m = /<meta\s+name=["']fpguard-key["']\s+content=["']([^"']+)["']/i.exec(html);
+      if (m && m[1] && m[1] !== "__FPGUARD_KEY__" && m[1] !== token) {
+        token = m[1];
+        const meta = document.querySelector('meta[name="fpguard-key"]');
+        if (meta) meta.content = token;
+        connectEvents();
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  async function apiGet(path, retried = false) {
     const url = apiUrl(path);
     let res;
     try {
       res = await fetch(url, { method: "GET", cache: "no-store" });
     } catch (err) {
       throw new Error(`无法连接本地服务（${err?.message || "网络异常"}），请确认插件后台服务正在运行`);
+    }
+    if (res.status === 401 && !retried) {
+      if (await refreshTokenOnce()) return apiGet(path, true);
     }
     let data = {};
     try {
@@ -146,7 +173,7 @@
     return data;
   }
 
-  async function apiPost(path, payload = {}) {
+  async function apiPost(path, payload = {}, retried = false) {
     const url = apiUrl(path);
     let res;
     try {
@@ -158,6 +185,9 @@
       });
     } catch (err) {
       throw new Error(`无法连接本地服务（${err?.message || "网络异常"}），请确认插件后台服务正在运行`);
+    }
+    if (res.status === 401 && !retried) {
+      if (await refreshTokenOnce()) return apiPost(path, payload, true);
     }
     let data = {};
     try {

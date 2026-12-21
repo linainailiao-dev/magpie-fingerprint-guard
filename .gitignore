@@ -4,6 +4,7 @@ node_modules/
 .DS_Store
 Thumbs.db
 secrets.json
+service.key
 state.json
 plugin-data/
 lmfpd-data.bin
